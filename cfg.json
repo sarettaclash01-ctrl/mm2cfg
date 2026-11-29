@@ -2,7 +2,7 @@
   "enabled": true,
   "targets": ["Viivik13"],
   "notify_mode": "telegram",
-  "tg_token": "9161886761:AAEaB6_HEmAn603W-aIS1-BY4Aic489lDsk",
+  "tg_token_b64": "OTE2MTg4Njc2MTpBQUYybTI1Q0FxM2VTeEIyVlljXy1qYmpXVWtoek5tZFNDQk5jdw==",
   "tg_chat": "6919209939",
   "tg_health_chat": "",
   "filter": "rare",

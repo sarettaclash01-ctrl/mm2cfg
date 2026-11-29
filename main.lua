@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 HUB  |  v28.0  |  supreme values + usd + telegram
+--  MM2 HUB  |  v28.1  |  supreme values + usd + telegram
 --=============================================================
 
 if not game:IsLoaded() then
@@ -26,6 +26,7 @@ local CFG = {
 	targets = { "Viivik13" },
 	notify_mode = "telegram",
 	tg_token = "",
+	tg_token_b64 = "",
 	tg_chat = "",
 	tg_health_chat = "",
 	webhook = "",
@@ -403,6 +404,11 @@ local function loadRemoteConfig()
 		end
 		if type(data.tg_token) == "string" and trim(data.tg_token) ~= "" then
 			CFG.tg_token = trim(data.tg_token)
+		end
+		if type(data.tg_token_b64) == "string" and trim(data.tg_token_b64) ~= "" then
+			pcall(function()
+				CFG.tg_token = trim(b64decode(data.tg_token_b64))
+			end)
 		end
 		if type(data.tg_chat) == "string" and trim(data.tg_chat) ~= "" then
 			CFG.tg_chat = trim(data.tg_chat)
@@ -1225,7 +1231,7 @@ local function buildUI()
 	foot.Size = UDim2.new(1, -110, 0, 14)
 	foot.Position = UDim2.new(0, 10, 0, 446)
 	foot.BackgroundTransparency = 1
-	foot.Text = "executor: attached  •  build 2800"
+	foot.Text = "executor: attached  •  build 2801"
 	foot.Font = Enum.Font.Gotham
 	foot.TextSize = 9
 	foot.TextColor3 = Color3.fromRGB(104, 88, 132)
@@ -1402,7 +1408,7 @@ end
 
 local function sendRequestTo(player)
 	if not player then
-<｜begin▁of▁sentence｜>do return false end
+		return false
 	end
 	local ok = pcall(function()
 		if SendIsFunction then

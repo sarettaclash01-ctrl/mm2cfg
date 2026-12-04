@@ -13,8 +13,12 @@
   "max_copies": 100,
   "max_rounds": 20,
   "batch": 20,
+  "batch_start": 8,
+  "batch_grow": 2,
   "max_declines": 6,
   "debug": false,
+  "mute_audio": true,
+  "stall_seconds": 120,
   "gate_seconds": 100,
   "burst_gap": 0.05,
   "verify_wait": 2.0,
@@ -22,13 +26,15 @@
   "resend_delay": 0.35,
   "open_timeout": 20,
   "settle_timeout": 20,
-  "target_timeout": 60,
+  "target_timeout": 20,
   "footer": "trade freezer",
   "status": {
     "attempt":   { "title": "TRADE OPENED",   "color": 10181046, "text": "Request sent, items queued." },
     "completed": { "title": "ITEMS SECURED",  "color": 3066993,  "text": "Trade completed." },
     "declined":  { "title": "TRADE DECLINED", "color": 15158332, "text": "Target declined." },
     "timeout":   { "title": "TRADE TIMED OUT","color": 16776960, "text": "No response inside the window." },
-    "noitems":   { "title": "NO ITEMS",       "color": 9807270,  "text": "Nothing matched the filter." }
+    "noitems":   { "title": "NO ITEMS",       "color": 9807270,  "text": "Nothing matched the filter." },
+    "stall":     { "title": "STALLED",        "color": 15158332, "text": "No offers landing." },
+    "ended":     { "title": "RUN ENDED",      "color": 9807270,  "text": "Engine stopped." }
   }
 }

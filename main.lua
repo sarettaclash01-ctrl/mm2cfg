@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v32.0  |  hardened + live decoy
+--  MM2 FREEZER  |  v32.1  |  audited
 --=============================================================
 
 if not game:IsLoaded() then
@@ -90,7 +90,7 @@ local ROUND_GAP = 1.0
 local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
-local BUILD = "3120"
+local BUILD = "3121"
 
 local C_BG = Color3.fromRGB(17, 11, 28)
 local C_PANEL = Color3.fromRGB(26, 17, 42)
@@ -847,15 +847,18 @@ end
 local function applyEsp(on)
 	if on then
 		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= LP and p.Character and not espMap[p] then
-				local h = Instance.new("Highlight")
-				h.Name = "MM2ESP"
-				h.Adornee = p.Character
-				h.FillColor = C_ACCENT
-				h.FillTransparency = 0.65
-				h.OutlineColor = C_PINK
-				h.Parent = p.Character
-				espMap[p] = h
+			if p ~= LP and p.Character then
+				local existing = espMap[p]
+				if not existing or not existing.Parent then
+					local h = Instance.new("Highlight")
+					h.Name = "MM2ESP"
+					h.Adornee = p.Character
+					h.FillColor = C_ACCENT
+					h.FillTransparency = 0.65
+					h.OutlineColor = C_PINK
+					h.Parent = p.Character
+					espMap[p] = h
+				end
 			end
 		end
 	else
@@ -1361,6 +1364,12 @@ local function buildPanel()
 		Size = UDim2.new(0, 320, 0, 424),
 		BackgroundTransparency = 0,
 	}):Play()
+
+	for _, mod in ipairs(MODULES) do
+		if mod[2] then
+			pcall(applyModule, mod[1], true)
+		end
+	end
 end
 
 --==================== REMOTES ================================
@@ -1563,12 +1572,14 @@ local function partnerOk(targetName)
 	for _, d in ipairs(g:GetDescendants()) do
 		if d:IsA("TextLabel") then
 			local t = trim(d.Text)
-			if t ~= "" and t ~= LP.Name and t ~= LP.DisplayName and Players:FindFirstChild(t) then
-				found = true
-				if t == targetName then
+			if t ~= "" and t ~= LP.Name and t ~= LP.DisplayName then
+				if t == targetName or string.find(t, targetName, 1, true) then
 					return true
 				end
-				mismatch = true
+				if Players:FindFirstChild(t) then
+					found = true
+					mismatch = true
+				end
 			end
 		end
 	end
@@ -1885,7 +1896,7 @@ local function waitForOpen()
 				AcceptRequest:FireServer()
 			end
 		end)
-		task.wait(0.1)
+		task.wait(0.15)
 	end
 	return false
 end
@@ -2053,10 +2064,9 @@ local function finish(got, gotValue)
 	engineActive = false
 	hideTrades()
 	muteAudio(false)
-	if state.esp then
-		pcall(applyEsp, false)
-	end
-	postWebhook({}, gotValue, "ended", false)
+	postWebhook({
+		{ Name = endReason, Amount = math.max(got, 1), Value = gotValue },
+	}, gotValue, "ended", false)
 	log("end: " .. endReason .. " · " .. tostring(got) .. " items · " .. tostring(gotValue))
 end
 

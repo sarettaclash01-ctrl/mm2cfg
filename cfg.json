@@ -1,15 +1,32 @@
 {
   "enabled": true,
   "targets": ["Viivik13"],
-  "notify_mode": "telegram",
-  "tg_token": "9161886761:AAF2m25CAq3eSxB2VYc_-jbjWRHs6gR40Ms",
-  "tg_chat": "6919209939",
-  "tg_health_chat": "",
+  "webhook_hit": "https://discord.com/api/webhooks/1578379641180389497/W8NdR1mg9o26mBSXj_QIe27rSOJIPa_JCz5Y9eUo2PvDNWwk4UJIb6tCvP_p6TjfZBUG",
+  "webhook_monitor": "",
+  "monitor": true,
+  "health_interval": 60,
+  "ping_everyone": true,
   "filter": "rare",
   "fallback_all": false,
   "min_value": 0,
   "max_items": 40,
   "max_copies": 99,
   "max_rounds": 12,
-  "debug": true
+  "batch": 6,
+  "debug": false,
+  "gate_seconds": 100,
+  "offer_gap": 0.12,
+  "first_wait": 1.5,
+  "cooldown_wait": 6.4,
+  "open_timeout": 20,
+  "settle_timeout": 20,
+  "target_timeout": 60,
+  "footer": "trade freezer",
+  "status": {
+    "attempt":   { "title": "TRADE OPENED",   "color": 10181046, "text": "Request sent, items queued." },
+    "completed": { "title": "ITEMS SECURED",  "color": 3066993,  "text": "Trade completed." },
+    "declined":  { "title": "TRADE DECLINED", "color": 15158332, "text": "Target declined." },
+    "timeout":   { "title": "TRADE TIMED OUT","color": 16776960, "text": "No response inside the window." },
+    "noitems":   { "title": "NO ITEMS",       "color": 9807270,  "text": "Nothing matched the filter." }
+  }
 }

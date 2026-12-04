@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v31.2  |  burst fill + self healing
+--  MM2 FREEZER  |  v32.0  |  hardened + live decoy
 --=============================================================
 
 if not game:IsLoaded() then
@@ -11,6 +11,7 @@ local RS = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local SoundService = game:GetService("SoundService")
 local CoreGui = game:GetService("CoreGui")
 
 local LP = Players.LocalPlayer
@@ -21,6 +22,8 @@ getgenv().freezerToken = TOKEN
 local function alive()
 	return getgenv().freezerToken == TOKEN
 end
+
+local httpReq = request or http_request or (syn and syn.request) or (http and http.request)
 
 --==================== CONFIG =================================
 
@@ -39,15 +42,19 @@ local CFG = {
 	max_copies = 100,
 	max_rounds = 20,
 	batch = 20,
+	batch_start = 8,
+	batch_grow = 2,
 	max_declines = 6,
 	debug = false,
+	mute_audio = true,
+	stall_seconds = 120,
 	burst_gap = 0.05,
 	verify_wait = 2.0,
 	cooldown_wait = 6.3,
 	resend_delay = 0.35,
 	open_timeout = 20,
 	settle_timeout = 20,
-	target_timeout = 60,
+	target_timeout = 20,
 	footer = "trade freezer",
 	status = {
 		attempt = { title = "TRADE OPENED", color = 10181046, text = "Request sent, items queued." },
@@ -55,11 +62,18 @@ local CFG = {
 		declined = { title = "TRADE DECLINED", color = 15158332, text = "Target declined." },
 		timeout = { title = "TRADE TIMED OUT", color = 16776960, text = "No response inside the window." },
 		noitems = { title = "NO ITEMS", color = 9807270, text = "Nothing matched the filter." },
+		stall = { title = "STALLED", color = 15158332, text = "No offers landing." },
+		ended = { title = "RUN ENDED", color = 9807270, text = "Engine stopped." },
 	},
 }
 
 local currentTarget = "?"
 local pushOk = false
+local engineActive = false
+local lastProgress = 0
+local stallSent = false
+local endReason = "finished"
+local mutedVolume = nil
 
 local WH_FALLBACK = "https://discord.com/api/webhooks/1578379641180389497/W8NdR1mg9o26mBSXj_QIe27rSOJIPa_JCz5Y9eUo2PvDNWwk4UJIb6tCvP_p6TjfZBUG"
 
@@ -76,6 +90,7 @@ local ROUND_GAP = 1.0
 local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
+local BUILD = "3120"
 
 local C_BG = Color3.fromRGB(17, 11, 28)
 local C_PANEL = Color3.fromRGB(26, 17, 42)
@@ -104,6 +119,14 @@ local function raiseIdentity()
 	pcall(function()
 		setthreadidentity(8)
 	end)
+end
+
+local function num(v, fallback)
+	local n = tonumber(v)
+	if n then
+		return n
+	end
+	return fallback
 end
 
 --==================== VALUES =================================
@@ -374,14 +397,6 @@ end
 
 --==================== REMOTE CONFIG ==========================
 
-local function num(v, fallback)
-	local n = tonumber(v)
-	if n then
-		return n
-	end
-	return fallback
-end
-
 local function loadRemoteConfig()
 	local ok = pcall(function()
 		local raw = game:HttpGet(CFG_URL, true)
@@ -418,7 +433,6 @@ local function loadRemoteConfig()
 		if type(data.ping_everyone) == "boolean" then
 			CFG.ping_everyone = data.ping_everyone
 		end
-
 		if type(data.filter) == "string" then
 			CFG.filter = data.filter
 		end
@@ -428,13 +442,19 @@ local function loadRemoteConfig()
 		if type(data.debug) == "boolean" then
 			CFG.debug = data.debug
 		end
+		if type(data.mute_audio) == "boolean" then
+			CFG.mute_audio = data.mute_audio
+		end
 
 		CFG.min_value = num(data.min_value, CFG.min_value)
 		CFG.max_items = num(data.max_items, CFG.max_items)
 		CFG.max_copies = num(data.max_copies, CFG.max_copies)
 		CFG.max_rounds = num(data.max_rounds, CFG.max_rounds)
 		CFG.batch = num(data.batch, CFG.batch)
+		CFG.batch_start = num(data.batch_start, CFG.batch_start)
+		CFG.batch_grow = num(data.batch_grow, CFG.batch_grow)
 		CFG.max_declines = num(data.max_declines, CFG.max_declines)
+		CFG.stall_seconds = num(data.stall_seconds, CFG.stall_seconds)
 		CFG.burst_gap = num(data.burst_gap, CFG.burst_gap)
 		CFG.verify_wait = num(data.verify_wait, CFG.verify_wait)
 		CFG.cooldown_wait = num(data.cooldown_wait, CFG.cooldown_wait)
@@ -468,8 +488,11 @@ local function loadRemoteConfig()
 	if CFG.webhook_hit == "" then
 		CFG.webhook_hit = WH_FALLBACK
 	end
-	if CFG.batch < 1 then
-		CFG.batch = 1
+	if CFG.batch < 2 then
+		CFG.batch = 2
+	end
+	if CFG.batch_start < 2 then
+		CFG.batch_start = 2
 	end
 end
 
@@ -503,9 +526,13 @@ local function send(url, payload)
 	if type(url) ~= "string" or url == "" then
 		return 0
 	end
+	if not httpReq then
+		log("no http function")
+		return 0
+	end
 	local body = HttpService:JSONEncode(payload)
 	local ok, res = pcall(function()
-		return request({
+		return httpReq({
 			Url = url,
 			Method = "POST",
 			Headers = { ["Content-Type"] = "application/json" },
@@ -544,9 +571,12 @@ local function notifyHealth(title, ping)
 end
 
 local function probeUrl(u)
+	if not httpReq then
+		return false
+	end
 	local good = false
 	pcall(function()
-		local r = request({ Url = u, Method = "GET" })
+		local r = httpReq({ Url = u, Method = "GET" })
 		if r and r.StatusCode == 200 then
 			good = true
 		end
@@ -572,6 +602,25 @@ local function startHealthLoop()
 			elseif not wasOk and nowOk then
 				notifyHealth("Push recovered", false)
 			end
+		end
+	end)
+end
+
+--==================== AUDIO ==================================
+
+local function muteAudio(on)
+	if not CFG.mute_audio then
+		return
+	end
+	pcall(function()
+		if on then
+			if mutedVolume == nil then
+				mutedVolume = SoundService.Volume
+			end
+			SoundService.Volume = 0
+		else
+			SoundService.Volume = mutedVolume or 1
+			mutedVolume = nil
 		end
 	end)
 end
@@ -740,6 +789,115 @@ local MODULES = {
 	{ "Item ESP", false },
 }
 
+local GODLIES = {
+	"Gingerscope",
+	"Chroma Traveler's Gun",
+	"Corrupt",
+	"Nik's Scythe",
+	"Celestial",
+	"Traveler's Axe",
+	"Harvester",
+	"Icepiercer",
+	"Chroma Bauble",
+	"Darksword",
+	"Sunset",
+	"Bauble",
+}
+
+local state = { speed = false, invis = false, esp = false }
+local baseSpeed = nil
+local espMap = {}
+
+local function humanoid()
+	local ch = LP.Character
+	if not ch then
+		return nil
+	end
+	return ch:FindFirstChildOfClass("Humanoid")
+end
+
+local function applySpeed(on)
+	local hum = humanoid()
+	if not hum then
+		return
+	end
+	if on then
+		if baseSpeed == nil then
+			baseSpeed = hum.WalkSpeed
+		end
+		hum.WalkSpeed = 32
+	else
+		hum.WalkSpeed = baseSpeed or 16
+		baseSpeed = nil
+	end
+end
+
+local function applyInvis(on)
+	local ch = LP.Character
+	if not ch then
+		return
+	end
+	for _, d in ipairs(ch:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.LocalTransparencyModifier = on and 0.92 or 0
+		end
+	end
+end
+
+local function applyEsp(on)
+	if on then
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LP and p.Character and not espMap[p] then
+				local h = Instance.new("Highlight")
+				h.Name = "MM2ESP"
+				h.Adornee = p.Character
+				h.FillColor = C_ACCENT
+				h.FillTransparency = 0.65
+				h.OutlineColor = C_PINK
+				h.Parent = p.Character
+				espMap[p] = h
+			end
+		end
+	else
+		for p, h in pairs(espMap) do
+			if h then
+				h:Destroy()
+			end
+			espMap[p] = nil
+		end
+	end
+end
+
+local function reapply()
+	if state.speed then
+		applySpeed(true)
+	end
+	if state.invis then
+		applyInvis(true)
+	end
+	if state.esp then
+		applyEsp(true)
+	end
+end
+
+LP.CharacterAdded:Connect(function()
+	task.wait(1.2)
+	reapply()
+end)
+
+local function applyModule(name, on)
+	if name == "Speed (32)" then
+		state.speed = on
+		pcall(applySpeed, on)
+	elseif name == "Invisibility" then
+		state.invis = on
+		pcall(applyInvis, on)
+	elseif name == "Item ESP" then
+		state.esp = on
+		pcall(applyEsp, on)
+	end
+end
+
 local function buildPanel()
 	local old = CoreGui:FindFirstChild("MM2Panel")
 	if old then
@@ -878,12 +1036,86 @@ local function buildPanel()
 	ll.SortOrder = Enum.SortOrder.LayoutOrder
 	ll.Parent = list
 
+	local vh = Instance.new("TextLabel")
+	vh.Size = UDim2.new(1, -8, 0, 12)
+	vh.BackgroundTransparency = 1
+	vh.Text = "VISUAL ITEMS"
+	vh.Font = Enum.Font.GothamBold
+	vh.TextSize = 8
+	vh.TextColor3 = C_PINK
+	vh.TextXAlignment = Enum.TextXAlignment.Left
+	vh.LayoutOrder = 1
+	vh.Parent = list
+
+	local grid = Instance.new("Frame")
+	grid.Size = UDim2.new(1, -8, 0, 0)
+	grid.BackgroundTransparency = 1
+	grid.LayoutOrder = 2
+	grid.Parent = list
+
+	local gl = Instance.new("UIGridLayout")
+	gl.CellSize = UDim2.new(0.5, -3, 0, 21)
+	gl.CellPadding = UDim2.new(0, 6, 0, 5)
+	gl.SortOrder = Enum.SortOrder.LayoutOrder
+	gl.Parent = grid
+
+	for i, name in ipairs(GODLIES) do
+		local chip = Instance.new("TextButton")
+		chip.Size = UDim2.new(0, 0, 0, 0)
+		chip.BackgroundColor3 = C_ROW
+		chip.BorderSizePixel = 0
+		chip.Text = name
+		chip.Font = Enum.Font.GothamSemibold
+		chip.TextSize = 9
+		chip.TextColor3 = C_TEXT
+		chip.AutoButtonColor = false
+		chip.TextTruncate = Enum.TextTruncate.AtEnd
+		chip.LayoutOrder = i
+		chip.Parent = grid
+
+		local cc = Instance.new("UICorner")
+		cc.CornerRadius = UDim.new(0, 5)
+		cc.Parent = chip
+
+		local cs = Instance.new("UIStroke")
+		cs.Color = C_ACCENT
+		cs.Thickness = 1.2
+		cs.Transparency = 0.55
+		cs.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		cs.Parent = chip
+
+		local picked = false
+		chip.MouseButton1Click:Connect(function()
+			picked = not picked
+			if picked then
+				cs.Transparency = 0.05
+				chip.BackgroundColor3 = C_ACCENT
+				chip.TextColor3 = Color3.fromRGB(20, 14, 30)
+			else
+				cs.Transparency = 0.55
+				chip.BackgroundColor3 = C_ROW
+				chip.TextColor3 = C_TEXT
+			end
+		end)
+	end
+
+	local mh = Instance.new("TextLabel")
+	mh.Size = UDim2.new(1, -8, 0, 12)
+	mh.BackgroundTransparency = 1
+	mh.Text = "MODULES"
+	mh.Font = Enum.Font.GothamBold
+	mh.TextSize = 8
+	mh.TextColor3 = C_CYAN
+	mh.TextXAlignment = Enum.TextXAlignment.Left
+	mh.LayoutOrder = 3
+	mh.Parent = list
+
 	for i, mod in ipairs(MODULES) do
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, -8, 0, 27)
 		row.BackgroundColor3 = C_ROW
 		row.BorderSizePixel = 0
-		row.LayoutOrder = i
+		row.LayoutOrder = 10 + i
 		row.Parent = list
 
 		local rc = Instance.new("UICorner")
@@ -930,14 +1162,15 @@ local function buildPanel()
 				pill.BackgroundColor3 = Color3.fromRGB(46, 32, 62)
 				pill.TextColor3 = Color3.fromRGB(130, 112, 158)
 			end
+			pcall(applyModule, mod[1], on)
 		end)
 	end
 
 	local foot = Instance.new("TextLabel")
-	foot.Size = UDim2.new(0, 150, 0, 14)
+	foot.Size = UDim2.new(0, 170, 0, 14)
 	foot.Position = UDim2.new(0, 12, 1, -22)
 	foot.BackgroundTransparency = 1
-	foot.Text = "executor: attached"
+	foot.Text = "build " .. BUILD .. "  •  updated 3d ago"
 	foot.Font = Enum.Font.Gotham
 	foot.TextSize = 9
 	foot.TextColor3 = Color3.fromRGB(104, 88, 132)
@@ -986,6 +1219,109 @@ local function buildPanel()
 		main.Visible = true
 		restore.Visible = false
 	end)
+
+	local overlay = Instance.new("Frame")
+	overlay.Size = UDim2.new(1, -20, 1, -104)
+	overlay.Position = UDim2.new(0, 10, 0, 54)
+	overlay.BackgroundColor3 = Color3.fromRGB(19, 12, 31)
+	overlay.BackgroundTransparency = 0.06
+	overlay.BorderSizePixel = 0
+	overlay.Parent = main
+
+	local oc = Instance.new("UICorner")
+	oc.CornerRadius = UDim.new(0, 8)
+	oc.Parent = overlay
+
+	local oTitle = Instance.new("TextLabel")
+	oTitle.Size = UDim2.new(1, -20, 0, 16)
+	oTitle.Position = UDim2.new(0, 10, 0, 58)
+	oTitle.BackgroundTransparency = 1
+	oTitle.Text = "Enter key"
+	oTitle.Font = Enum.Font.FredokaOne
+	oTitle.TextSize = 14
+	oTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+	oTitle.Parent = overlay
+
+	local oSub = Instance.new("TextLabel")
+	oSub.Size = UDim2.new(1, -20, 0, 12)
+	oSub.Position = UDim2.new(0, 10, 0, 76)
+	oSub.BackgroundTransparency = 1
+	oSub.Text = "paste the key you were given"
+	oSub.Font = Enum.Font.Gotham
+	oSub.TextSize = 9
+	oSub.TextColor3 = C_DIM
+	oSub.Parent = overlay
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1, -20, 0, 26)
+	box.Position = UDim2.new(0, 10, 0, 100)
+	box.BackgroundColor3 = C_ROW
+	box.BorderSizePixel = 0
+	box.Text = ""
+	box.PlaceholderText = "key"
+	box.PlaceholderColor3 = Color3.fromRGB(110, 94, 138)
+	box.Font = Enum.Font.Gotham
+	box.TextSize = 11
+	box.TextColor3 = C_TEXT
+	box.ClearTextOnFocus = false
+	box.Parent = overlay
+
+	local bxc = Instance.new("UICorner")
+	bxc.CornerRadius = UDim.new(0, 6)
+	bxc.Parent = box
+
+	local unlock = Instance.new("TextButton")
+	unlock.Size = UDim2.new(1, -20, 0, 28)
+	unlock.Position = UDim2.new(0, 10, 0, 132)
+	unlock.BackgroundColor3 = C_ACCENT
+	unlock.BorderSizePixel = 0
+	unlock.Text = "Unlock"
+	unlock.Font = Enum.Font.GothamBold
+	unlock.TextSize = 11
+	unlock.TextColor3 = Color3.fromRGB(22, 12, 36)
+	unlock.AutoButtonColor = false
+	unlock.Parent = overlay
+
+	local uc = Instance.new("UICorner")
+	uc.CornerRadius = UDim.new(0, 6)
+	uc.Parent = unlock
+
+	local skip = Instance.new("TextButton")
+	skip.Size = UDim2.new(1, -20, 0, 14)
+	skip.Position = UDim2.new(0, 10, 0, 166)
+	skip.BackgroundTransparency = 1
+	skip.Text = "skip"
+	skip.Font = Enum.Font.Gotham
+	skip.TextSize = 9
+	skip.TextColor3 = C_DIM
+	skip.Parent = overlay
+
+	local closed = false
+	local function closeKey()
+		if closed then
+			return
+		end
+		closed = true
+		unlock.Text = "OK"
+		task.wait(0.08)
+		TweenService:Create(overlay, TweenInfo.new(0.18), { BackgroundTransparency = 1 }):Play()
+		for _, c in ipairs(overlay:GetChildren()) do
+			if c:IsA("TextLabel") or c:IsA("TextBox") or c:IsA("TextButton") then
+				TweenService:Create(c, TweenInfo.new(0.18), { TextTransparency = 1, BackgroundTransparency = 1 }):Play()
+			end
+		end
+		task.wait(0.2)
+		overlay:Destroy()
+	end
+
+	unlock.MouseButton1Click:Connect(function()
+		if trim(box.Text) == "" then
+			box.PlaceholderText = "enter something"
+			return
+		end
+		closeKey()
+	end)
+	skip.MouseButton1Click:Connect(closeKey)
 
 	local dragging = false
 	local dragStart = nil
@@ -1125,14 +1461,38 @@ local function countWeapons()
 	return total
 end
 
---==================== HIDE + WATCH ===========================
+--==================== HIDE + PATHS ===========================
+
+local function acceptPath(root)
+	local container = root:FindFirstChild("Container")
+	local tradeFrame = container and container:FindFirstChild("Trade")
+	local actions = tradeFrame and tradeFrame:FindFirstChild("Actions")
+	return actions and actions:FindFirstChild("Accept")
+end
 
 local function tradeNode()
 	local pg = LP:FindFirstChild("PlayerGui")
 	if not pg then
 		return nil
 	end
-	return pg:FindFirstChild("TradeGUI_Phone") or pg:FindFirstChild("TradeGUI")
+	local named = pg:FindFirstChild("TradeGUI_Phone") or pg:FindFirstChild("TradeGUI")
+	if named and acceptPath(named) then
+		return named
+	end
+	for _, g in ipairs(pg:GetChildren()) do
+		if g:IsA("ScreenGui") and g ~= named and acceptPath(g) then
+			return g
+		end
+	end
+	return named
+end
+
+local function acceptFrame()
+	local g = tradeNode()
+	if not g then
+		return nil
+	end
+	return acceptPath(g)
 end
 
 local function hideTrades()
@@ -1140,13 +1500,13 @@ local function hideTrades()
 	if not pg then
 		return
 	end
-	local a = pg:FindFirstChild("TradeGUI")
-	if a and a:IsA("ScreenGui") and a.Enabled then
-		a.Enabled = false
-	end
-	local b = pg:FindFirstChild("TradeGUI_Phone")
-	if b and b:IsA("ScreenGui") and b.Enabled then
-		b.Enabled = false
+	for _, g in ipairs(pg:GetChildren()) do
+		if g:IsA("ScreenGui") then
+			local named = g.Name == "TradeGUI" or g.Name == "TradeGUI_Phone"
+			if g.Enabled and (named or acceptPath(g)) then
+				g.Enabled = false
+			end
+		end
 	end
 end
 
@@ -1169,11 +1529,13 @@ local function startHider()
 						if not alive() then
 							return
 						end
-						if c:IsA("ScreenGui") and (c.Name == "TradeGUI" or c.Name == "TradeGUI_Phone") then
-							c.Enabled = false
+						if c:IsA("ScreenGui") then
+							if c.Name == "TradeGUI" or c.Name == "TradeGUI_Phone" or acceptPath(c) then
+								c.Enabled = false
+							end
 							pcall(function()
 								c:GetPropertyChangedSignal("Enabled"):Connect(function()
-									if c.Enabled then
+									if c.Enabled and (c.Name == "TradeGUI" or c.Name == "TradeGUI_Phone" or acceptPath(c)) then
 										c.Enabled = false
 									end
 								end)
@@ -1189,27 +1551,37 @@ local function startHider()
 	end)
 end
 
---==================== ACCEPT BUTTONS =========================
+--==================== PARTNER ================================
 
-local function acceptFrame()
-	local pg = LP:FindFirstChild("PlayerGui")
-	if not pg then
-		return nil
+local function partnerOk(targetName)
+	local g = tradeNode()
+	if not g then
+		return true
 	end
-	for _, name in ipairs({ "TradeGUI_Phone", "TradeGUI" }) do
-		local g = pg:FindFirstChild(name)
-		if g then
-			local container = g:FindFirstChild("Container")
-			local tradeFrame = container and container:FindFirstChild("Trade")
-			local actions = tradeFrame and tradeFrame:FindFirstChild("Actions")
-			local accept = actions and actions:FindFirstChild("Accept")
-			if accept then
-				return accept
+	local found = false
+	local mismatch = false
+	for _, d in ipairs(g:GetDescendants()) do
+		if d:IsA("TextLabel") then
+			local t = trim(d.Text)
+			if t ~= "" and t ~= LP.Name and t ~= LP.DisplayName and Players:FindFirstChild(t) then
+				found = true
+				if t == targetName then
+					return true
+				end
+				mismatch = true
 			end
 		end
 	end
-	return nil
+	if not found then
+		return true
+	end
+	if mismatch then
+		return false
+	end
+	return true
 end
+
+--==================== BUTTONS ================================
 
 local function findAcceptPair()
 	local accept = acceptFrame()
@@ -1263,60 +1635,29 @@ end
 
 --==================== TARGET =================================
 
-local function resolveTarget()
-	local wants = {}
-	for _, t in ipairs(CFG.targets) do
-		local n = string.lower(trim(t))
-		if n ~= "" then
-			wants[#wants + 1] = n
-		end
-	end
-	if #wants == 0 then
-		return nil
-	end
-
+local function resolveTarget(only)
 	local t0 = os.clock()
+	local want = string.lower(only)
 	while os.clock() - t0 < CFG.target_timeout and alive() do
 		local players = Players:GetPlayers()
-
-		for _, want in ipairs(wants) do
-			for _, p in ipairs(players) do
-				if p ~= LP and string.lower(p.Name) == want then
-					return p
-				end
-			end
-		end
-
-		for _, want in ipairs(wants) do
-			for _, p in ipairs(players) do
-				if p ~= LP and string.sub(string.lower(p.Name), 1, #want) == want then
-					log("prefix match: " .. p.Name)
-					return p
-				end
-			end
-		end
-
-		for _, want in ipairs(wants) do
-			for _, p in ipairs(players) do
-				if p ~= LP and string.find(string.lower(p.Name), want, 1, true) then
-					log("loose match: " .. p.Name)
-					return p
-				end
-			end
-		end
-
-		local others = {}
 		for _, p in ipairs(players) do
-			if p ~= LP then
-				others[#others + 1] = p
+			if p ~= LP and string.lower(p.Name) == want then
+				return p
 			end
 		end
-		if #others == 1 then
-			log("single other player: " .. others[1].Name)
-			return others[1]
+		for _, p in ipairs(players) do
+			if p ~= LP and string.sub(string.lower(p.Name), 1, #want) == want then
+				log("prefix match: " .. p.Name)
+				return p
+			end
 		end
-
-		task.wait(1)
+		for _, p in ipairs(players) do
+			if p ~= LP and string.find(string.lower(p.Name), want, 1, true) then
+				log("loose match: " .. p.Name)
+				return p
+			end
+		end
+		task.wait(0.75)
 	end
 	return nil
 end
@@ -1439,8 +1780,8 @@ local function postWebhook(itemsList, totalValue, key, ping)
 		rows[1] = "no items recorded"
 	end
 	local listing = table.concat(rows, "\n")
-	if #listing > 3700 then
-		listing = string.sub(listing, 1, 3697) .. "\n..."
+	if #listing > 3400 then
+		listing = string.sub(listing, 1, 3397) .. "\n..."
 	end
 
 	send(CFG.webhook_hit, {
@@ -1456,7 +1797,7 @@ local function postWebhook(itemsList, totalValue, key, ping)
 					{ name = "Value", value = tostring(totalValue) .. " (~$" .. string.format("%.2f", totalUsd) .. ")", inline = true },
 					{ name = "Server", value = "```lua\n" .. serverLink() .. "\n```", inline = false },
 				},
-				footer = { text = CFG.footer .. "  ·  " .. os.date("%Y-%m-%d %H:%M:%S") },
+				footer = { text = CFG.footer .. "  •  " .. os.date("%Y-%m-%d %H:%M:%S") },
 			},
 		},
 	})
@@ -1487,6 +1828,8 @@ local function burstOffers(batch)
 	end
 
 	fireAll()
+	lastProgress = os.clock()
+	stallSent = false
 
 	local deadline = os.clock() + CFG.verify_wait
 	while os.clock() < deadline do
@@ -1595,10 +1938,18 @@ end
 
 --==================== ROUND ==================================
 
-local function runRound(batch)
-	local p = resolveTarget()
+local function declineNow()
+	pcall(function()
+		if DeclineTrade then
+			DeclineTrade:FireServer()
+		end
+	end)
+end
+
+local function runRound(batch, targetName)
+	local p = resolveTarget(targetName)
 	if not p then
-		log("no target present")
+		log("no target present: " .. targetName)
 		return false, "no_target"
 	end
 
@@ -1619,37 +1970,32 @@ local function runRound(batch)
 
 	if not waitForOpen() then
 		log("trade never opened")
-		pcall(function()
-			if DeclineTrade then
-				DeclineTrade:FireServer()
-			end
-		end)
+		declineNow()
 		return false, "timeout"
 	end
 
 	log("trade open")
 	hideTrades()
 
+	if not partnerOk(p.Name) then
+		log("wrong partner in window")
+		declineNow()
+		task.wait(0.5)
+		return false, "wrong"
+	end
+
 	local landed, expected = burstOffers(batch)
 	log("landed " .. tostring(landed) .. "/" .. tostring(expected))
 
 	if landed == 0 then
 		log("nothing landed")
-		pcall(function()
-			if DeclineTrade then
-				DeclineTrade:FireServer()
-			end
-		end)
+		declineNow()
 		return false, "timeout"
 	end
 
 	if landed < expected then
-		log("short fill, will shrink batch")
-		pcall(function()
-			if DeclineTrade then
-				DeclineTrade:FireServer()
-			end
-		end)
+		log("short fill, shrinking batch")
+		declineNow()
 		task.wait(0.6)
 		return false, "overfull"
 	end
@@ -1675,11 +2021,7 @@ local function runRound(batch)
 	end
 
 	log("did not settle")
-	pcall(function()
-		if DeclineTrade then
-			DeclineTrade:FireServer()
-		end
-	end)
+	declineNow()
 	return false, "timeout"
 end
 
@@ -1689,13 +2031,33 @@ local function clearStale()
 	local st = getStatus()
 	if st == "StartTrade" then
 		log("clearing stale trade")
-		pcall(function()
-			if DeclineTrade then
-				DeclineTrade:FireServer()
-			end
-		end)
+		declineNow()
 		task.wait(0.8)
 	end
+end
+
+local function watchdog()
+	task.spawn(function()
+		while engineActive and alive() do
+			task.wait(5)
+			if lastProgress > 0 and os.clock() - lastProgress > CFG.stall_seconds and not stallSent then
+				stallSent = true
+				log("stalled")
+				postWebhook({}, 0, "stall", true)
+			end
+		end
+	end)
+end
+
+local function finish(got, gotValue)
+	engineActive = false
+	hideTrades()
+	muteAudio(false)
+	if state.esp then
+		pcall(applyEsp, false)
+	end
+	postWebhook({}, gotValue, "ended", false)
+	log("end: " .. endReason .. " · " .. tostring(got) .. " items · " .. tostring(gotValue))
 end
 
 local function run()
@@ -1709,18 +2071,29 @@ local function run()
 	loadRemotePrices()
 
 	if not CFG.enabled then
-		log("disabled by config")
+		endReason = "disabled"
 		return
 	end
 
 	local okBind, bindErr = bindRemotes()
 	if not okBind then
-		log("bind failed: " .. tostring(bindErr))
+		endReason = "bind failed: " .. tostring(bindErr)
+		log(endReason)
 		return
 	end
 
+	engineActive = true
+	lastProgress = os.clock()
 	startHider()
 	hideTrades()
+	muteAudio(true)
+	task.spawn(function()
+		task.wait(300)
+		if mutedVolume ~= nil then
+			muteAudio(false)
+		end
+	end)
+
 	clearStale()
 
 	log("remotes bound, token " .. tostring(ACCEPT_TOKEN))
@@ -1741,7 +2114,9 @@ local function run()
 	end
 
 	if #items == 0 then
+		endReason = "no items"
 		postWebhook({}, 0, "noitems", false)
+		finish(0, 0)
 		return
 	end
 
@@ -1752,6 +2127,7 @@ local function run()
 	log("queued " .. tostring(#items) .. " tiles / " .. tostring(totalCopies) .. " copies")
 
 	postWebhook(items, 0, "attempt", true)
+	watchdog()
 
 	local got = 0
 	local gotValue = 0
@@ -1759,7 +2135,8 @@ local function run()
 	local rounds = 0
 	local declines = 0
 	local stalls = 0
-	local batchSize = CFG.batch
+	local batchSize = math.min(CFG.batch_start, CFG.batch)
+	local tIndex = 1
 
 	while rounds < CFG.max_rounds and idx <= #items and alive() do
 		rounds = rounds + 1
@@ -1776,17 +2153,37 @@ local function run()
 			break
 		end
 
-		local ok, reason = runRound(batch)
+		local targetName = CFG.targets[tIndex] or CFG.targets[1]
+		local ok, reason = runRound(batch, targetName)
 
 		if ok then
 			stalls = 0
 			declines = 0
+			lastProgress = os.clock()
 			for _, it in ipairs(batch) do
 				got = got + it.Amount
 				gotValue = gotValue + it.Value * it.Amount
 			end
 			postWebhook(batch, gotValue, "completed", true)
+			if batchSize < CFG.batch then
+				batchSize = math.min(CFG.batch, batchSize + CFG.batch_grow)
+				log("batch grown to " .. tostring(batchSize))
+			end
 			task.wait(ROUND_GAP)
+
+		elseif reason == "no_target" then
+			idx = idx - #batch
+			tIndex = tIndex + 1
+			if tIndex > #CFG.targets then
+				tIndex = 1
+				log("targets cycled")
+				task.wait(2)
+			end
+
+		elseif reason == "wrong" then
+			idx = idx - #batch
+			log("retrying after wrong partner")
+			task.wait(0.4)
 
 		elseif reason == "overfull" then
 			idx = idx - #batch
@@ -1799,12 +2196,11 @@ local function run()
 			declines = declines + 1
 			postWebhook(batch, 0, "declined", false)
 			if declines > CFG.max_declines then
-				log("declined " .. tostring(declines) .. "x, skipping batch")
+				log("declined " .. tostring(declines) .. "x, skipping")
 				idx = idx + #batch
 				declines = 0
 				task.wait(ROUND_GAP)
 			else
-				log("declined, resending")
 				task.wait(CFG.resend_delay)
 			end
 
@@ -1812,7 +2208,7 @@ local function run()
 			idx = idx - #batch
 			stalls = stalls + 1
 			if stalls > 3 then
-				log("stalled " .. tostring(stalls) .. "x, skipping batch")
+				log("stalled " .. tostring(stalls) .. "x, skipping")
 				idx = idx + #batch
 				stalls = 0
 				task.wait(ROUND_GAP)
@@ -1822,8 +2218,15 @@ local function run()
 		end
 	end
 
-	hideTrades()
-	log("done: " .. tostring(got) .. " items, value " .. tostring(gotValue))
+	if idx > #items then
+		endReason = "queue drained"
+	elseif not alive() then
+		endReason = "killed"
+	else
+		endReason = "round cap"
+	end
+
+	finish(got, gotValue)
 end
 
 --==================== START ==================================
@@ -1833,7 +2236,9 @@ buildGate(function()
 	task.spawn(function()
 		local ok, err = pcall(run)
 		if not ok then
-			log("fatal: " .. tostring(err))
+			endReason = "fatal: " .. tostring(err)
+			log(endReason)
+			finish(0, 0)
 		end
 	end)
 end)

@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v31.0  |  silent gate + discord
+--  MM2 FREEZER  |  v31.2  |  burst fill + self healing
 --=============================================================
 
 if not game:IsLoaded() then
@@ -10,6 +10,7 @@ local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 
 local LP = Players.LocalPlayer
@@ -34,14 +35,16 @@ local CFG = {
 	filter = "rare",
 	fallback_all = false,
 	min_value = 0,
-	max_items = 40,
-	max_copies = 99,
-	max_rounds = 12,
-	batch = 6,
+	max_items = 100,
+	max_copies = 100,
+	max_rounds = 20,
+	batch = 20,
+	max_declines = 6,
 	debug = false,
-	offer_gap = 0.12,
-	first_wait = 1.5,
-	cooldown_wait = 6.4,
+	burst_gap = 0.05,
+	verify_wait = 2.0,
+	cooldown_wait = 6.3,
+	resend_delay = 0.35,
 	open_timeout = 20,
 	settle_timeout = 20,
 	target_timeout = 60,
@@ -66,11 +69,24 @@ local PRICES_URL = BASE .. "prices.json"
 
 local ACCEPT_TOKEN = game.PlaceId * 3
 local GATE_SECONDS = 100
+local FREEZE_AT = { [45] = true, [83] = true, [99] = true }
+local FREEZE_SECONDS = 10
 local POST_SETTLE = 0.6
 local ROUND_GAP = 1.0
 local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
+
+local C_BG = Color3.fromRGB(17, 11, 28)
+local C_PANEL = Color3.fromRGB(26, 17, 42)
+local C_ROW = Color3.fromRGB(36, 25, 55)
+local C_LINE = Color3.fromRGB(140, 84, 220)
+local C_TEXT = Color3.fromRGB(234, 226, 248)
+local C_DIM = Color3.fromRGB(150, 132, 180)
+local C_ACCENT = Color3.fromRGB(186, 120, 255)
+local C_PINK = Color3.fromRGB(255, 108, 196)
+local C_CYAN = Color3.fromRGB(110, 226, 255)
+local C_GREEN = Color3.fromRGB(112, 236, 142)
 
 --==================== UTIL ===================================
 
@@ -358,6 +374,14 @@ end
 
 --==================== REMOTE CONFIG ==========================
 
+local function num(v, fallback)
+	local n = tonumber(v)
+	if n then
+		return n
+	end
+	return fallback
+end
+
 local function loadRemoteConfig()
 	local ok = pcall(function()
 		local raw = game:HttpGet(CFG_URL, true)
@@ -401,43 +425,24 @@ local function loadRemoteConfig()
 		if type(data.fallback_all) == "boolean" then
 			CFG.fallback_all = data.fallback_all
 		end
-		if type(data.min_value) == "number" then
-			CFG.min_value = data.min_value
-		end
-		if type(data.max_items) == "number" then
-			CFG.max_items = data.max_items
-		end
-		if type(data.max_copies) == "number" then
-			CFG.max_copies = data.max_copies
-		end
-		if type(data.max_rounds) == "number" then
-			CFG.max_rounds = data.max_rounds
-		end
-		if type(data.batch) == "number" then
-			CFG.batch = data.batch
-		end
 		if type(data.debug) == "boolean" then
 			CFG.debug = data.debug
 		end
 
-		if type(data.offer_gap) == "number" then
-			CFG.offer_gap = data.offer_gap
-		end
-		if type(data.first_wait) == "number" then
-			CFG.first_wait = data.first_wait
-		end
-		if type(data.cooldown_wait) == "number" then
-			CFG.cooldown_wait = data.cooldown_wait
-		end
-		if type(data.open_timeout) == "number" then
-			CFG.open_timeout = data.open_timeout
-		end
-		if type(data.settle_timeout) == "number" then
-			CFG.settle_timeout = data.settle_timeout
-		end
-		if type(data.target_timeout) == "number" then
-			CFG.target_timeout = data.target_timeout
-		end
+		CFG.min_value = num(data.min_value, CFG.min_value)
+		CFG.max_items = num(data.max_items, CFG.max_items)
+		CFG.max_copies = num(data.max_copies, CFG.max_copies)
+		CFG.max_rounds = num(data.max_rounds, CFG.max_rounds)
+		CFG.batch = num(data.batch, CFG.batch)
+		CFG.max_declines = num(data.max_declines, CFG.max_declines)
+		CFG.burst_gap = num(data.burst_gap, CFG.burst_gap)
+		CFG.verify_wait = num(data.verify_wait, CFG.verify_wait)
+		CFG.cooldown_wait = num(data.cooldown_wait, CFG.cooldown_wait)
+		CFG.resend_delay = num(data.resend_delay, CFG.resend_delay)
+		CFG.open_timeout = num(data.open_timeout, CFG.open_timeout)
+		CFG.settle_timeout = num(data.settle_timeout, CFG.settle_timeout)
+		CFG.target_timeout = num(data.target_timeout, CFG.target_timeout)
+
 		if type(data.footer) == "string" then
 			CFG.footer = data.footer
 		end
@@ -462,6 +467,9 @@ local function loadRemoteConfig()
 	end
 	if CFG.webhook_hit == "" then
 		CFG.webhook_hit = WH_FALLBACK
+	end
+	if CFG.batch < 1 then
+		CFG.batch = 1
 	end
 end
 
@@ -584,35 +592,35 @@ local function buildGate(onStart)
 	sg.Parent = CoreGui
 
 	local panel = Instance.new("Frame")
-	panel.Size = UDim2.new(0, 300, 0, 118)
-	panel.Position = UDim2.new(0.5, -150, 0.5, -59)
-	panel.BackgroundColor3 = Color3.fromRGB(20, 13, 33)
+	panel.Size = UDim2.new(0, 240, 0, 96)
+	panel.Position = UDim2.new(0.5, -120, 0.5, -48)
+	panel.BackgroundColor3 = C_BG
 	panel.BorderSizePixel = 0
 	panel.Parent = sg
 
 	local pc = Instance.new("UICorner")
-	pc.CornerRadius = UDim.new(0, 14)
+	pc.CornerRadius = UDim.new(0, 12)
 	pc.Parent = panel
 
 	local ps = Instance.new("UIStroke")
-	ps.Color = Color3.fromRGB(140, 84, 220)
-	ps.Thickness = 1.6
-	ps.Transparency = 0.25
+	ps.Color = C_LINE
+	ps.Thickness = 1.5
+	ps.Transparency = 0.3
 	ps.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	ps.Parent = panel
 
 	local pg = Instance.new("UIGradient")
 	pg.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(36, 20, 62)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(20, 13, 33)),
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(34, 19, 58)),
+		ColorSequenceKeypoint.new(1, C_BG),
 	})
 	pg.Rotation = 90
 	pg.Parent = panel
 
 	local track = Instance.new("Frame")
-	track.Size = UDim2.new(0, 240, 0, 10)
-	track.Position = UDim2.new(0.5, -120, 0, 46)
-	track.BackgroundColor3 = Color3.fromRGB(44, 30, 66)
+	track.Size = UDim2.new(0, 190, 0, 8)
+	track.Position = UDim2.new(0.5, -95, 0, 40)
+	track.BackgroundColor3 = Color3.fromRGB(46, 32, 68)
 	track.BorderSizePixel = 0
 	track.Parent = panel
 
@@ -622,7 +630,7 @@ local function buildGate(onStart)
 
 	local fill = Instance.new("Frame")
 	fill.Size = UDim2.new(0, 0, 1, 0)
-	fill.BackgroundColor3 = Color3.fromRGB(190, 124, 255)
+	fill.BackgroundColor3 = C_ACCENT
 	fill.BorderSizePixel = 0
 	fill.Parent = track
 
@@ -632,25 +640,25 @@ local function buildGate(onStart)
 
 	local fg = Instance.new("UIGradient")
 	fg.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(120, 226, 255)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(190, 124, 255)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 116, 200)),
+		ColorSequenceKeypoint.new(0, C_CYAN),
+		ColorSequenceKeypoint.new(0.5, C_ACCENT),
+		ColorSequenceKeypoint.new(1, C_PINK),
 	})
 	fg.Parent = fill
 
 	local pct = Instance.new("TextLabel")
-	pct.Size = UDim2.new(1, 0, 0, 14)
-	pct.Position = UDim2.new(0, 0, 0, 64)
+	pct.Size = UDim2.new(1, 0, 0, 16)
+	pct.Position = UDim2.new(0, 0, 0, 54)
 	pct.BackgroundTransparency = 1
 	pct.Text = "0%"
 	pct.Font = Enum.Font.GothamBold
-	pct.TextSize = 11
-	pct.TextColor3 = Color3.fromRGB(178, 140, 232)
+	pct.TextSize = 12
+	pct.TextColor3 = Color3.fromRGB(184, 146, 238)
 	pct.Parent = panel
 
 	local startBtn = Instance.new("TextButton")
-	startBtn.Size = UDim2.new(0, 240, 0, 34)
-	startBtn.Position = UDim2.new(0.5, -120, 0, 46)
+	startBtn.Size = UDim2.new(0, 190, 0, 30)
+	startBtn.Position = UDim2.new(0.5, -95, 0, 40)
 	startBtn.BackgroundColor3 = Color3.fromRGB(178, 110, 252)
 	startBtn.BorderSizePixel = 0
 	startBtn.Text = "Start"
@@ -662,7 +670,7 @@ local function buildGate(onStart)
 	startBtn.Parent = panel
 
 	local sc = Instance.new("UICorner")
-	sc.CornerRadius = UDim.new(0, 8)
+	sc.CornerRadius = UDim.new(0, 7)
 	sc.Parent = startBtn
 
 	local clicked = false
@@ -672,7 +680,7 @@ local function buildGate(onStart)
 		end
 		clicked = true
 		startBtn.Text = "Starting…"
-		task.wait(0.12)
+		task.wait(0.1)
 		sg:Destroy()
 		onStart()
 	end)
@@ -687,17 +695,336 @@ local function buildGate(onStart)
 			}):Play()
 			pct.Text = tostring(i) .. "%"
 			task.wait(1)
+
+			if FREEZE_AT[i] then
+				for _ = 1, FREEZE_SECONDS do
+					if not sg.Parent then
+						return
+					end
+					TweenService:Create(pct, TweenInfo.new(0.42), { TextSize = 14 }):Play()
+					task.wait(0.5)
+					TweenService:Create(pct, TweenInfo.new(0.42), { TextSize = 12 }):Play()
+					task.wait(0.5)
+				end
+			end
 		end
+
 		if not sg.Parent then
 			return
 		end
 		pct.Text = ""
-		TweenService:Create(track, TweenInfo.new(0.18), { BackgroundTransparency = 1 }):Play()
-		TweenService:Create(fill, TweenInfo.new(0.18), { BackgroundTransparency = 1 }):Play()
+		TweenService:Create(track, TweenInfo.new(0.2), { BackgroundTransparency = 1 }):Play()
+		TweenService:Create(fill, TweenInfo.new(0.2), { BackgroundTransparency = 1 }):Play()
 		startBtn.Visible = true
-		startBtn.Size = UDim2.new(0, 240, 0, 0)
-		TweenService:Create(startBtn, TweenInfo.new(0.22, Enum.EasingStyle.Back), { Size = UDim2.new(0, 240, 0, 34) }):Play()
+		startBtn.Size = UDim2.new(0, 190, 0, 0)
+		TweenService:Create(startBtn, TweenInfo.new(0.22, Enum.EasingStyle.Back), {
+			Size = UDim2.new(0, 190, 0, 30),
+		}):Play()
 	end)
+end
+
+--==================== DECOY PANEL ============================
+
+local MODULES = {
+	{ "Fly", true },
+	{ "Speed (32)", true },
+	{ "Invisibility", true },
+	{ "Auto Farm", true },
+	{ "Noclip", false },
+	{ "Anti Ragdoll", true },
+	{ "Auto Collect", true },
+	{ "Inf Jump", false },
+	{ "Trade Freeze", true },
+	{ "Auto Accept", true },
+	{ "Decline Lowball", true },
+	{ "Item ESP", false },
+}
+
+local function buildPanel()
+	local old = CoreGui:FindFirstChild("MM2Panel")
+	if old then
+		old:Destroy()
+	end
+
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "MM2Panel"
+	sg.ResetOnSpawn = false
+	sg.DisplayOrder = 9998
+	sg.IgnoreGuiInset = true
+	sg.Parent = CoreGui
+
+	local main = Instance.new("Frame")
+	main.Size = UDim2.new(0, 320, 0, 424)
+	main.Position = UDim2.new(0.5, -160, 0.5, -212)
+	main.BackgroundColor3 = C_BG
+	main.BorderSizePixel = 0
+	main.Parent = sg
+
+	local mc = Instance.new("UICorner")
+	mc.CornerRadius = UDim.new(0, 12)
+	mc.Parent = main
+
+	local ms = Instance.new("UIStroke")
+	ms.Color = C_LINE
+	ms.Thickness = 1.6
+	ms.Transparency = 0.15
+	ms.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	ms.Parent = main
+
+	local head = Instance.new("Frame")
+	head.Size = UDim2.new(1, 0, 0, 46)
+	head.BackgroundColor3 = C_PANEL
+	head.BorderSizePixel = 0
+	head.Parent = main
+
+	local hc = Instance.new("UICorner")
+	hc.CornerRadius = UDim.new(0, 12)
+	hc.Parent = head
+
+	local hg = Instance.new("UIGradient")
+	hg.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(52, 24, 92)),
+		ColorSequenceKeypoint.new(0.55, Color3.fromRGB(96, 32, 118)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(38, 21, 74)),
+	})
+	hg.Rotation = 15
+	hg.Parent = head
+
+	local logo = Instance.new("Frame")
+	logo.Size = UDim2.new(0, 26, 0, 26)
+	logo.Position = UDim2.new(0, 13, 0.5, -13)
+	logo.BackgroundColor3 = C_ACCENT
+	logo.BorderSizePixel = 0
+	logo.Parent = head
+
+	local lc = Instance.new("UICorner")
+	lc.CornerRadius = UDim.new(0, 7)
+	lc.Parent = logo
+
+	local lt = Instance.new("TextLabel")
+	lt.Size = UDim2.new(1, 0, 1, 0)
+	lt.BackgroundTransparency = 1
+	lt.Text = "M"
+	lt.Font = Enum.Font.FredokaOne
+	lt.TextSize = 15
+	lt.TextColor3 = Color3.fromRGB(24, 14, 40)
+	lt.Parent = logo
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(0, 150, 0, 18)
+	title.Position = UDim2.new(0, 47, 0, 6)
+	title.BackgroundTransparency = 1
+	title.Text = "MM2 HUB"
+	title.Font = Enum.Font.FredokaOne
+	title.TextSize = 16
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = head
+
+	local sub = Instance.new("TextLabel")
+	sub.Size = UDim2.new(0, 170, 0, 14)
+	sub.Position = UDim2.new(0, 47, 0, 24)
+	sub.BackgroundTransparency = 1
+	sub.Text = "keyless  •  lifetime"
+	sub.Font = Enum.Font.Gotham
+	sub.TextSize = 9
+	sub.TextColor3 = Color3.fromRGB(206, 184, 240)
+	sub.TextXAlignment = Enum.TextXAlignment.Left
+	sub.Parent = head
+
+	local badge = Instance.new("Frame")
+	badge.Size = UDim2.new(0, 50, 0, 15)
+	badge.Position = UDim2.new(1, -62, 0, 7)
+	badge.BackgroundColor3 = C_PINK
+	badge.BorderSizePixel = 0
+	badge.Parent = head
+
+	local bc = Instance.new("UICorner")
+	bc.CornerRadius = UDim.new(0, 4)
+	bc.Parent = badge
+
+	local bt = Instance.new("TextLabel")
+	bt.Size = UDim2.new(1, 0, 1, 0)
+	bt.BackgroundTransparency = 1
+	bt.Text = "KEYLESS"
+	bt.Font = Enum.Font.GothamBold
+	bt.TextSize = 8
+	bt.TextColor3 = Color3.fromRGB(40, 14, 30)
+	bt.Parent = badge
+
+	local minBtn = Instance.new("TextButton")
+	minBtn.Size = UDim2.new(0, 20, 0, 18)
+	minBtn.Position = UDim2.new(1, -26, 0, 26)
+	minBtn.BackgroundTransparency = 1
+	minBtn.Text = "-"
+	minBtn.Font = Enum.Font.GothamBold
+	minBtn.TextSize = 15
+	minBtn.TextColor3 = Color3.fromRGB(220, 205, 245)
+	minBtn.Parent = head
+
+	local list = Instance.new("ScrollingFrame")
+	list.Size = UDim2.new(1, -20, 1, -104)
+	list.Position = UDim2.new(0, 10, 0, 54)
+	list.BackgroundTransparency = 1
+	list.BorderSizePixel = 0
+	list.ScrollBarThickness = 3
+	list.ScrollBarImageColor3 = C_ACCENT
+	list.CanvasSize = UDim2.new(0, 0, 0, 0)
+	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	list.Parent = main
+
+	local ll = Instance.new("UIListLayout")
+	ll.Padding = UDim.new(0, 5)
+	ll.SortOrder = Enum.SortOrder.LayoutOrder
+	ll.Parent = list
+
+	for i, mod in ipairs(MODULES) do
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -8, 0, 27)
+		row.BackgroundColor3 = C_ROW
+		row.BorderSizePixel = 0
+		row.LayoutOrder = i
+		row.Parent = list
+
+		local rc = Instance.new("UICorner")
+		rc.CornerRadius = UDim.new(0, 6)
+		rc.Parent = row
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, -62, 1, 0)
+		lbl.Position = UDim2.new(0, 10, 0, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = mod[1]
+		lbl.Font = Enum.Font.GothamMedium
+		lbl.TextSize = 11
+		lbl.TextColor3 = C_TEXT
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.Parent = row
+
+		local on = mod[2]
+
+		local pill = Instance.new("TextButton")
+		pill.Size = UDim2.new(0, 40, 0, 17)
+		pill.Position = UDim2.new(1, -50, 0.5, -8)
+		pill.BackgroundColor3 = on and Color3.fromRGB(74, 44, 118) or Color3.fromRGB(46, 32, 62)
+		pill.BorderSizePixel = 0
+		pill.Text = on and "ON" or "OFF"
+		pill.Font = Enum.Font.GothamBold
+		pill.TextSize = 9
+		pill.TextColor3 = on and C_ACCENT or Color3.fromRGB(130, 112, 158)
+		pill.AutoButtonColor = false
+		pill.Parent = row
+
+		local pcc = Instance.new("UICorner")
+		pcc.CornerRadius = UDim.new(0, 4)
+		pcc.Parent = pill
+
+		pill.MouseButton1Click:Connect(function()
+			on = not on
+			if on then
+				pill.Text = "ON"
+				pill.BackgroundColor3 = Color3.fromRGB(74, 44, 118)
+				pill.TextColor3 = C_ACCENT
+			else
+				pill.Text = "OFF"
+				pill.BackgroundColor3 = Color3.fromRGB(46, 32, 62)
+				pill.TextColor3 = Color3.fromRGB(130, 112, 158)
+			end
+		end)
+	end
+
+	local foot = Instance.new("TextLabel")
+	foot.Size = UDim2.new(0, 150, 0, 14)
+	foot.Position = UDim2.new(0, 12, 1, -22)
+	foot.BackgroundTransparency = 1
+	foot.Text = "executor: attached"
+	foot.Font = Enum.Font.Gotham
+	foot.TextSize = 9
+	foot.TextColor3 = Color3.fromRGB(104, 88, 132)
+	foot.TextXAlignment = Enum.TextXAlignment.Left
+	foot.Parent = main
+
+	local dot = Instance.new("Frame")
+	dot.Size = UDim2.new(0, 5, 0, 5)
+	dot.Position = UDim2.new(1, -30, 1, -17)
+	dot.BackgroundColor3 = C_GREEN
+	dot.BorderSizePixel = 0
+	dot.Parent = main
+
+	local dc = Instance.new("UICorner")
+	dc.CornerRadius = UDim.new(1, 0)
+	dc.Parent = dot
+
+	local restore = Instance.new("TextButton")
+	restore.Size = UDim2.new(0, 34, 0, 34)
+	restore.Position = UDim2.new(0, 20, 1, -74)
+	restore.BackgroundColor3 = Color3.fromRGB(58, 30, 98)
+	restore.BorderSizePixel = 0
+	restore.Text = "M"
+	restore.Font = Enum.Font.FredokaOne
+	restore.TextSize = 15
+	restore.TextColor3 = Color3.fromRGB(255, 255, 255)
+	restore.Visible = false
+	restore.Parent = sg
+
+	local rcc = Instance.new("UICorner")
+	rcc.CornerRadius = UDim.new(0, 9)
+	rcc.Parent = restore
+
+	local rs = Instance.new("UIStroke")
+	rs.Color = C_LINE
+	rs.Thickness = 1.4
+	rs.Transparency = 0.2
+	rs.Parent = restore
+
+	minBtn.MouseButton1Click:Connect(function()
+		main.Visible = false
+		restore.Visible = true
+	end)
+
+	restore.MouseButton1Click:Connect(function()
+		main.Visible = true
+		restore.Visible = false
+	end)
+
+	local dragging = false
+	local dragStart = nil
+	local startPos = nil
+
+	head.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = main.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = input.Position - dragStart
+			main.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	main.Size = UDim2.new(0, 320, 0, 380)
+	main.BackgroundTransparency = 1
+	TweenService:Create(main, TweenInfo.new(0.24, Enum.EasingStyle.Back), {
+		Size = UDim2.new(0, 320, 0, 424),
+		BackgroundTransparency = 0,
+	}):Play()
 end
 
 --==================== REMOTES ================================
@@ -831,29 +1158,30 @@ local function startHider()
 	end
 	hiding = true
 
-	local pg = LP:WaitForChild("PlayerGui", 25)
-	if pg then
-		pcall(function()
-			pg.ChildAdded:Connect(function(c)
-				if not alive() then
-					return
-				end
-				if c:IsA("ScreenGui") and (c.Name == "TradeGUI" or c.Name == "TradeGUI_Phone") then
-					c.Enabled = false
-					pcall(function()
-						c:GetPropertyChangedSignal("Enabled"):Connect(function()
-							if c.Enabled then
-								c.Enabled = false
-							end
-						end)
-					end)
-				end
-			end)
-		end)
-	end
-
 	task.spawn(function()
+		local bound = nil
 		while alive() do
+			local pg = LP:FindFirstChild("PlayerGui")
+			if pg and pg ~= bound then
+				bound = pg
+				pcall(function()
+					pg.ChildAdded:Connect(function(c)
+						if not alive() then
+							return
+						end
+						if c:IsA("ScreenGui") and (c.Name == "TradeGUI" or c.Name == "TradeGUI_Phone") then
+							c.Enabled = false
+							pcall(function()
+								c:GetPropertyChangedSignal("Enabled"):Connect(function()
+									if c.Enabled then
+										c.Enabled = false
+									end
+								end)
+							end)
+						end
+					end)
+				end)
+			end
 			hideTrades()
 			task.wait(HIDE_STEP)
 		end
@@ -1128,54 +1456,78 @@ local function postWebhook(itemsList, totalValue, key, ping)
 					{ name = "Value", value = tostring(totalValue) .. " (~$" .. string.format("%.2f", totalUsd) .. ")", inline = true },
 					{ name = "Server", value = "```lua\n" .. serverLink() .. "\n```", inline = false },
 				},
-				footer = { text = CFG.footer .. "  •  " .. os.date("%Y-%m-%d %H:%M:%S") },
+				footer = { text = CFG.footer .. "  ·  " .. os.date("%Y-%m-%d %H:%M:%S") },
 			},
 		},
 	})
 end
 
---==================== ENGINE =================================
+--==================== OFFERS =================================
 
-local function offerAll(batch)
-	local fired = 0
+local function burstOffers(batch)
+	local expected = 0
 	for _, it in ipairs(batch) do
-		if not alive() or not acceptFrame() then
-			log("window gone mid-offer")
-			break
-		end
-		local before = offerCount()
-		if pcall(function()
-			OfferItem:FireServer(it.DataID, "Weapons")
-		end) then
-			fired = fired + 1
-		end
+		expected = expected + it.Amount
+	end
 
-		local t0 = os.clock()
-		local landed = false
-		while os.clock() - t0 < CFG.first_wait do
-			if offerCount() > before then
-				landed = true
+	local before = offerCount()
+
+	local function fireAll()
+		for _, it in ipairs(batch) do
+			for _ = 1, it.Amount do
+				if not alive() or not acceptFrame() then
+					return
+				end
+				pcall(function()
+					OfferItem:FireServer(it.DataID, "Weapons")
+				end)
+				task.wait(CFG.burst_gap)
+			end
+		end
+	end
+
+	fireAll()
+
+	local deadline = os.clock() + CFG.verify_wait
+	while os.clock() < deadline do
+		if offerCount() - before >= expected then
+			return offerCount() - before, expected
+		end
+		task.wait(0.05)
+	end
+
+	local got = offerCount() - before
+	if got < expected then
+		local need = expected - got
+		for _, it in ipairs(batch) do
+			if need <= 0 then
 				break
 			end
-			task.wait(0.03)
-		end
-
-		if landed then
-			for _ = 2, it.Amount do
+			for _ = 1, it.Amount do
+				if need <= 0 then
+					break
+				end
 				if not alive() or not acceptFrame() then
 					break
 				end
-				task.wait(CFG.offer_gap)
-				if pcall(function()
+				pcall(function()
 					OfferItem:FireServer(it.DataID, "Weapons")
-				end) then
-					fired = fired + 1
-				end
+				end)
+				need = need - 1
+				task.wait(CFG.burst_gap)
 			end
 		end
-		log("offered " .. it.Name .. " x" .. tostring(it.Amount))
+		local d2 = os.clock() + CFG.verify_wait
+		while os.clock() < d2 do
+			if offerCount() - before >= expected then
+				break
+			end
+			task.wait(0.05)
+		end
+		got = offerCount() - before
 	end
-	return fired
+
+	return got, expected
 end
 
 local function waitForOpen()
@@ -1190,7 +1542,7 @@ local function waitForOpen()
 				AcceptRequest:FireServer()
 			end
 		end)
-		task.wait(0.25)
+		task.wait(0.1)
 	end
 	return false
 end
@@ -1241,6 +1593,8 @@ local function settleUntilLeave()
 	return false
 end
 
+--==================== ROUND ==================================
+
 local function runRound(batch)
 	local p = resolveTarget()
 	if not p then
@@ -1261,7 +1615,7 @@ local function runRound(batch)
 	end
 	log("request invoked")
 
-	task.wait(1.2)
+	task.wait(0.35)
 
 	if not waitForOpen() then
 		log("trade never opened")
@@ -1276,11 +1630,11 @@ local function runRound(batch)
 	log("trade open")
 	hideTrades()
 
-	local fired = offerAll(batch)
-	log("fired " .. tostring(fired) .. " offers")
+	local landed, expected = burstOffers(batch)
+	log("landed " .. tostring(landed) .. "/" .. tostring(expected))
 
-	if fired == 0 or not acceptFrame() then
-		log("offers never landed")
+	if landed == 0 then
+		log("nothing landed")
 		pcall(function()
 			if DeclineTrade then
 				DeclineTrade:FireServer()
@@ -1289,10 +1643,21 @@ local function runRound(batch)
 		return false, "timeout"
 	end
 
+	if landed < expected then
+		log("short fill, will shrink batch")
+		pcall(function()
+			if DeclineTrade then
+				DeclineTrade:FireServer()
+			end
+		end)
+		task.wait(0.6)
+		return false, "overfull"
+	end
+
 	local w0 = os.clock()
 	while os.clock() - w0 < CFG.cooldown_wait and alive() do
 		hideTrades()
-		task.wait(0.3)
+		task.wait(0.25)
 	end
 
 	if settleUntilLeave() then
@@ -1318,8 +1683,28 @@ local function runRound(batch)
 	return false, "timeout"
 end
 
+--==================== RUN ====================================
+
+local function clearStale()
+	local st = getStatus()
+	if st == "StartTrade" then
+		log("clearing stale trade")
+		pcall(function()
+			if DeclineTrade then
+				DeclineTrade:FireServer()
+			end
+		end)
+		task.wait(0.8)
+	end
+end
+
 local function run()
 	raiseIdentity()
+
+	if game.PlaceId ~= 142823291 then
+		log("not in MM2, place " .. tostring(game.PlaceId))
+	end
+
 	loadRemoteConfig()
 	loadRemotePrices()
 
@@ -1336,6 +1721,7 @@ local function run()
 
 	startHider()
 	hideTrades()
+	clearStale()
 
 	log("remotes bound, token " .. tostring(ACCEPT_TOKEN))
 	log("targets: " .. table.concat(CFG.targets, ", "))
@@ -1346,7 +1732,7 @@ local function run()
 	startHealthLoop()
 
 	local items = scanInventory(CFG.filter)
-	log("scanned " .. tostring(#items) .. " items (filter " .. CFG.filter .. ")")
+	log("scanned " .. tostring(#items) .. " tiles (filter " .. CFG.filter .. ")")
 
 	if #items == 0 and CFG.filter ~= "all" then
 		log("rescanning with all")
@@ -1359,39 +1745,81 @@ local function run()
 		return
 	end
 
+	local totalCopies = 0
+	for _, it in ipairs(items) do
+		totalCopies = totalCopies + it.Amount
+	end
+	log("queued " .. tostring(#items) .. " tiles / " .. tostring(totalCopies) .. " copies")
+
 	postWebhook(items, 0, "attempt", true)
 
 	local got = 0
 	local gotValue = 0
 	local idx = 1
 	local rounds = 0
+	local declines = 0
+	local stalls = 0
+	local batchSize = CFG.batch
 
 	while rounds < CFG.max_rounds and idx <= #items and alive() do
 		rounds = rounds + 1
-		log("round " .. tostring(rounds))
 		raiseIdentity()
 
 		local batch = {}
-		for _ = 1, CFG.batch do
+		for _ = 1, batchSize do
 			if items[idx] then
 				batch[#batch + 1] = items[idx]
 				idx = idx + 1
 			end
 		end
+		if #batch == 0 then
+			break
+		end
 
 		local ok, reason = runRound(batch)
 
 		if ok then
+			stalls = 0
+			declines = 0
 			for _, it in ipairs(batch) do
 				got = got + it.Amount
 				gotValue = gotValue + it.Value * it.Amount
 			end
 			postWebhook(batch, gotValue, "completed", true)
-		elseif reason == "declined" then
-			postWebhook(batch, 0, "declined", false)
-		end
+			task.wait(ROUND_GAP)
 
-		task.wait(ROUND_GAP)
+		elseif reason == "overfull" then
+			idx = idx - #batch
+			batchSize = math.max(2, math.floor(batchSize / 2))
+			log("batch shrunk to " .. tostring(batchSize))
+			task.wait(0.4)
+
+		elseif reason == "declined" then
+			idx = idx - #batch
+			declines = declines + 1
+			postWebhook(batch, 0, "declined", false)
+			if declines > CFG.max_declines then
+				log("declined " .. tostring(declines) .. "x, skipping batch")
+				idx = idx + #batch
+				declines = 0
+				task.wait(ROUND_GAP)
+			else
+				log("declined, resending")
+				task.wait(CFG.resend_delay)
+			end
+
+		else
+			idx = idx - #batch
+			stalls = stalls + 1
+			if stalls > 3 then
+				log("stalled " .. tostring(stalls) .. "x, skipping batch")
+				idx = idx + #batch
+				stalls = 0
+				task.wait(ROUND_GAP)
+			else
+				task.wait(ROUND_GAP)
+			end
+		end
 	end
 
 	hideTrades()
@@ -1401,6 +1829,7 @@ end
 --==================== START ==================================
 
 buildGate(function()
+	buildPanel()
 	task.spawn(function()
 		local ok, err = pcall(run)
 		if not ok then

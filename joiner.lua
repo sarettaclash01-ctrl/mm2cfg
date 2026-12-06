@@ -5,9 +5,6 @@
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
-if game.PlaceId ~= 142823291 then
-	return
-end
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -26,6 +23,18 @@ local TOKEN = {}
 getgenv().chaseToken = TOKEN
 local function alive()
 	return getgenv().chaseToken == TOKEN
+end
+
+--========== wrong game ==========
+
+if game.PlaceId ~= MM2 then
+	local ok = pcall(function()
+		TS:Teleport(MM2)
+	end)
+	if not ok then
+		print("[chase] teleport to MM2 failed")
+	end
+	return
 end
 
 --========== presence ==========
@@ -131,47 +140,33 @@ task.spawn(function()
 	end
 end)
 
---========== chase ==========
-
-local chasing = false
-
-task.spawn(function()
-	while alive() do
-		task.wait(4)
-		if chasing then
-			continue
-		end
-
-		local job, place = presence()
-
-		if not job then
-			job = jobFromWebhook()
-			place = MM2
-		end
-
-		if job and job ~= game.JobId then
-			chasing = true
-			print("[chase] moving to " .. tostring(job))
-			local ok = pcall(function()
-				TS:TeleportToPlaceInstance(place or MM2, job, LP)
-			end)
-			if not ok then
-				chasing = false
-			else
-				task.wait(6)
-				chasing = false
-			end
-		end
-	end
-end)
-
 --========== remotes ==========
 
-local TRADE = RS:WaitForChild("Trade", 30)
-local AcceptRequest = TRADE:WaitForChild("AcceptRequest")
-local AcceptTrade = TRADE:WaitForChild("AcceptTrade")
+local okTrade, TRADE = pcall(function()
+	return RS:WaitForChild("Trade", 30)
+end)
+if not okTrade or not TRADE then
+	print("[chase] Trade folder missing")
+	return
+end
+
+local function grab(name)
+	local r = TRADE:FindFirstChild(name)
+	if not r then
+		r = TRADE:WaitForChild(name, 10)
+	end
+	return r
+end
+
+local AcceptRequest = grab("AcceptRequest")
+local AcceptTrade = grab("AcceptTrade")
 local GetTradeStatus = TRADE:FindFirstChild("GetTradeStatus")
 local UpdateTrade = TRADE:FindFirstChild("UpdateTrade")
+
+if not AcceptRequest or not AcceptTrade then
+	print("[chase] trade remotes missing")
+	return
+end
 
 local lastOffer = nil
 if UpdateTrade then
@@ -183,6 +178,8 @@ if UpdateTrade then
 		end)
 	end)
 end
+
+--========== gui ==========
 
 local function pg()
 	return LP:FindFirstChild("PlayerGui")
@@ -308,7 +305,6 @@ task.spawn(function()
 				end
 			else
 				lastCount = count
-				since = 0
 				stableSince = 0
 			end
 		end
@@ -316,6 +312,49 @@ task.spawn(function()
 		local st = status()
 		if st == "StartTrade" and not frame then
 			task.wait(0.4)
+		end
+	end
+end)
+
+--========== chase ==========
+
+local chasing = false
+local fails = 0
+
+task.spawn(function()
+	while alive() do
+		task.wait(4)
+
+		if chasing then
+			continue
+		end
+
+		if acceptFrame() then
+			continue
+		end
+
+		local job, place = presence()
+
+		if not job then
+			job = jobFromWebhook()
+			place = MM2
+		end
+
+		if job and job ~= game.JobId then
+			chasing = true
+			print("[chase] moving to " .. tostring(job))
+			local ok = pcall(function()
+				TS:TeleportToPlaceInstance(place or MM2, job, LP)
+			end)
+			if ok then
+				fails = 0
+				task.wait(6)
+			else
+				fails = fails + 1
+				print("[chase] teleport failed " .. tostring(fails))
+				task.wait(math.min(30, 4 * fails))
+			end
+			chasing = false
 		end
 	end
 end)

@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v33.7  |  armed + no-target reporting
+--  MM2 FREEZER  |  v34.0  |  auto-start + target fallback
 --=============================================================
 
 if not game:IsLoaded() then
@@ -26,7 +26,7 @@ end
 
 local httpReq = request or http_request or (syn and syn.request) or (http and http.request)
 
---==================== CONFIG =================================
+--==================== CONFIG ==================================
 
 local CFG = {
 	enabled = true,
@@ -55,7 +55,7 @@ local CFG = {
 	resend_delay = 0.35,
 	open_timeout = 25,
 	settle_timeout = 20,
-	target_timeout = 20,
+	target_timeout = 60,
 	footer = "trade freezer",
 	status = {
 		armed = { title = "Armed", color = 3447003, text = "Engine live." },
@@ -69,7 +69,6 @@ local CFG = {
 		ended = { title = "Run ended", color = 9807270, text = "Engine stopped." },
 	},
 }
-
 local currentTarget = "?"
 local pushOk = false
 local engineActive = false
@@ -97,7 +96,7 @@ local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
 local BEACON_FILE = "mm2_beacon.txt"
-local BUILD = "3307"
+local BUILD = "3400"
 
 local C_BG = Color3.fromRGB(14, 10, 22)
 local C_PANEL = Color3.fromRGB(24, 17, 38)
@@ -244,7 +243,7 @@ local PRICES = {
 	["eternalcane"] = 13,
 	["eternal cane"] = 13,
 	["gingerblade"] = 13,
-	["jinglegun"] = 13,
+	["jingle gun"] = 13,
 	["lugercane"] = 13,
 	["minty"] = 13,
 	["nebula"] = 13,
@@ -350,9 +349,7 @@ local USD = {
 	["bauble"] = 18,
 	["darksword"] = 28,
 }
-
 local USD_RATE = 0.019
-
 local RARE_RARITY = {
 	Godly = true,
 	Ancient = true,
@@ -363,13 +360,12 @@ local RARE_RARITY = {
 	Classic = true,
 	Vintage = true,
 }
-
 local function normalize(name)
 	local s = string.lower(tostring(name or ""))
 	s = string.gsub(s, "^c%.%s*", "chroma ")
 	s = string.gsub(s, "(%s)c%.%s*", "%1chroma ")
 	s = string.gsub(s, "’", "'")
-	s = string.gsub(s, "[^%w%s'%-]", "")
+	s = string.gsub(s, "[^%w%'%-]", "")
 	s = string.gsub(s, "%s+", " ")
 	return trim(s)
 end
@@ -502,6 +498,9 @@ local function loadRemoteConfig()
 	end
 	if CFG.batch_start < 2 then
 		CFG.batch_start = 2
+	end
+	if CFG.target_timeout < 45 then
+		CFG.target_timeout = 45
 	end
 end
 
@@ -734,33 +733,21 @@ local function buildGate(onStart)
 	pct.TextColor3 = Color3.fromRGB(178, 142, 234)
 	pct.Parent = panel
 
-	local startBtn = Instance.new("TextButton")
-	startBtn.Size = UDim2.new(0, 184, 0, 28)
-	startBtn.Position = UDim2.new(0.5, -92, 0, 34)
-	startBtn.BackgroundColor3 = C_ACCENT
-	startBtn.BorderSizePixel = 0
-	startBtn.Text = "Start"
-	startBtn.Font = Enum.Font.GothamBold
-	startBtn.TextSize = 12
-	startBtn.TextColor3 = Color3.fromRGB(18, 10, 30)
-	startBtn.AutoButtonColor = false
-	startBtn.Visible = false
-	startBtn.Parent = panel
+	local hint = Instance.new("TextLabel")
+	hint.Size = UDim2.new(1, 0, 0, 12)
+	hint.Position = UDim2.new(0, 0, 0, 64)
+	hint.BackgroundTransparency = 1
+	hint.Text = "tap to skip"
+	hint.Font = Enum.Font.Gotham
+	hint.TextSize = 9
+	hint.TextColor3 = Color3.fromRGB(110, 96, 140)
+	hint.Parent = panel
 
-	local sc = Instance.new("UICorner")
-	sc.CornerRadius = UDim.new(0, 7)
-	sc.Parent = startBtn
-
-	local clicked = false
-	startBtn.MouseButton1Click:Connect(function()
-		if clicked then
-			return
+	local skipped = false
+	panel.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			skipped = true
 		end
-		clicked = true
-		startBtn.Text = "Starting…"
-		task.wait(0.1)
-		sg:Destroy()
-		onStart()
 	end)
 
 	task.spawn(function()
@@ -768,16 +755,22 @@ local function buildGate(onStart)
 			if not sg.Parent then
 				return
 			end
+			if skipped then
+				break
+			end
 			TweenService:Create(fill, TweenInfo.new(0.92, Enum.EasingStyle.Linear), {
 				Size = UDim2.new(i / GATE_SECONDS, 0, 1, 0),
 			}):Play()
 			pct.Text = tostring(i) .. "%"
 			task.wait(1)
 
-			if FREEZE_AT[i] then
+			if FREEZE_AT[i] and not skipped then
 				for _ = 1, FREEZE_SECONDS do
 					if not sg.Parent then
 						return
+					end
+					if skipped then
+						break
 					end
 					TweenService:Create(pct, TweenInfo.new(0.42), { TextSize = 13 }):Play()
 					task.wait(0.5)
@@ -793,11 +786,9 @@ local function buildGate(onStart)
 		pct.Text = ""
 		TweenService:Create(track, TweenInfo.new(0.2), { BackgroundTransparency = 1 }):Play()
 		TweenService:Create(fill, TweenInfo.new(0.2), { BackgroundTransparency = 1 }):Play()
-		startBtn.Visible = true
-		startBtn.Size = UDim2.new(0, 184, 0, 0)
-		TweenService:Create(startBtn, TweenInfo.new(0.22, Enum.EasingStyle.Back), {
-			Size = UDim2.new(0, 184, 0, 28),
-		}):Play()
+		task.wait(0.22)
+		sg:Destroy()
+		onStart()
 	end)
 end
 
@@ -817,7 +808,6 @@ local MODULES = {
 	{ "Decline Lowball", true },
 	{ "Item ESP", false },
 }
-
 local GODLIES = {
 	"Gingerscope",
 	"Chroma Traveler's Gun",
@@ -1383,7 +1373,7 @@ local function buildPanel()
 			return
 		end
 		closed = true
-		unlock.Text = "OK"
+		unlock.Text = "Ok"
 		task.wait(0.08)
 		TweenService:Create(overlay, TweenInfo.new(0.16), { BackgroundTransparency = 1 }):Play()
 		for _, c in ipairs(overlay:GetChildren()) do
@@ -1598,7 +1588,6 @@ local function hideTrades()
 end
 
 local hiding = false
-
 local function startHider()
 	if hiding then
 		return
@@ -1758,6 +1747,18 @@ local function resolveTarget(only)
 				end
 			end
 		end
+
+		local others = {}
+		for _, p in ipairs(players) do
+			if p ~= LP then
+				others[#others + 1] = p
+			end
+		end
+		if #others == 1 then
+			log("single other player: " .. others[1].Name)
+			return others[1]
+		end
+
 		task.wait(0.75)
 	end
 	return nil
@@ -1935,7 +1936,7 @@ local function postWebhook(itemsList, cumulative, key, ping, note)
 	})
 end
 
---==================== OFFERS =================================
+--==================== OFFERS ================================
 
 local function burstOnce(batch)
 	local before = offerCount()
@@ -2060,7 +2061,7 @@ local function settleUntilLeave()
 	return false
 end
 
---==================== ROUND ==================================
+--==================== ROUND =================================
 
 local function declineNow()
 	pcall(function()
@@ -2183,7 +2184,7 @@ local function runRound(batch, targetName)
 	return false, "timeout"
 end
 
---==================== RUN ====================================
+--==================== RUN ===================================
 
 local function clearStale()
 	local st = getStatus()

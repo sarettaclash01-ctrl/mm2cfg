@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v32.2  |  + server beacon
+--  MM2 FREEZER  |  v33.3  |  tile-accurate fill + priced reports
 --=============================================================
 
 if not game:IsLoaded() then
@@ -12,6 +12,7 @@ local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local SoundService = game:GetService("SoundService")
+local VU = game:GetService("VirtualUser")
 local CoreGui = game:GetService("CoreGui")
 
 local LP = Players.LocalPlayer
@@ -74,6 +75,7 @@ local lastProgress = 0
 local stallSent = false
 local endReason = "finished"
 local mutedVolume = nil
+local runValue = 0
 
 local WH_FALLBACK = "https://discord.com/api/webhooks/1578379641180389497/W8NdR1mg9o26mBSXj_QIe27rSOJIPa_JCz5Y9eUo2PvDNWwk4UJIb6tCvP_p6TjfZBUG"
 
@@ -90,7 +92,10 @@ local ROUND_GAP = 1.0
 local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
-local BUILD = "3122"
+local BEAT_GAP = 20
+local QUIET_SECS = 120
+local BEACON_FILE = "mm2_beacon.txt"
+local BUILD = "3303"
 
 local C_BG = Color3.fromRGB(17, 11, 28)
 local C_PANEL = Color3.fromRGB(26, 17, 42)
@@ -522,7 +527,8 @@ local function serverLink()
 	return "game:GetService('TeleportService'):TeleportToPlaceInstance(" .. tostring(game.PlaceId) .. ", '" .. tostring(game.JobId) .. "')"
 end
 
-local function send(url, payload)
+local function send(url, payload, depth)
+	depth = depth or 1
 	if type(url) ~= "string" or url == "" then
 		return 0
 	end
@@ -541,6 +547,17 @@ local function send(url, payload)
 	end)
 	if ok and type(res) == "table" and res.StatusCode then
 		log("post " .. tostring(res.StatusCode))
+		if res.StatusCode == 429 and depth < 3 then
+			local pause = 1
+			pcall(function()
+				local d = HttpService:JSONDecode(res.Body)
+				if type(d) == "table" and tonumber(d.retry_after) then
+					pause = math.min(10, tonumber(d.retry_after) + 0.5)
+				end
+			end)
+			task.wait(pause)
+			return send(url, payload, depth + 1)
+		end
 		if res.StatusCode == 404 or res.StatusCode == 50027 then
 			pushOk = false
 		elseif res.StatusCode == 200 or res.StatusCode == 204 then
@@ -552,11 +569,35 @@ local function send(url, payload)
 	return 0
 end
 
-local function postJob()
+local function beacon(kind)
+	pcall(function()
+		if writefile then
+			writefile(BEACON_FILE, tostring(os.time()))
+		end
+	end)
 	send(CFG.webhook_hit, {
 		username = "Trade Freezer",
-		content = "job:" .. tostring(game.JobId) .. "|" .. tostring(os.time()),
+		content = kind .. ":" .. tostring(game.JobId) .. "|" .. tostring(os.time()) .. "|" .. tostring(LP.UserId) .. "|" .. tostring(runValue),
 	})
+end
+
+local function postJob()
+	beacon("job")
+end
+
+local function postDone()
+	beacon("done")
+end
+
+local function startBeat()
+	task.spawn(function()
+		while engineActive and alive() do
+			task.wait(BEAT_GAP)
+			if engineActive and alive() then
+				postJob()
+			end
+		end
+	end)
 end
 
 local function notifyHealth(title, ping)
@@ -1294,7 +1335,7 @@ local function buildPanel()
 
 	local uc = Instance.new("UICorner")
 	uc.CornerRadius = UDim.new(0, 6)
-	uc.Parent = unlock
+	uc.Parent = overlay
 
 	local skip = Instance.new("TextButton")
 	skip.Size = UDim2.new(1, -20, 0, 14)
@@ -1781,26 +1822,50 @@ end
 
 --==================== WEBHOOK ================================
 
-local function postWebhook(itemsList, totalValue, key, ping)
+local function postWebhook(itemsList, cumulative, key, ping)
 	local meta = CFG.status[key] or CFG.status.attempt
 	local rows = {}
-	local totalUsd = 0
+	local batchValue = 0
+	local batchUsd = 0
+	local count = 0
+
 	for _, it in ipairs(itemsList) do
-		local line = string.format("%s x%d  ·  %d", it.Name, it.Amount, it.Value)
+		count = count + it.Amount
+		local lineValue = it.Value * it.Amount
+		batchValue = batchValue + lineValue
+		local line = string.format("%s x%d  ·  %d value", it.Name, it.Amount, lineValue)
 		if it.Usd then
 			local sub = it.Usd * it.Amount
-			totalUsd = totalUsd + sub
+			batchUsd = batchUsd + sub
 			line = line .. string.format("  ·  ~$%.2f", sub)
 		end
 		rows[#rows + 1] = line
 	end
+
 	if #rows == 0 then
-		rows[1] = "no items recorded"
+		rows[1] = meta.text
 	end
+
 	local listing = table.concat(rows, "\n")
-	if #listing > 3400 then
-		listing = string.sub(listing, 1, 3397) .. "\n..."
+	if #listing > 3200 then
+		listing = string.sub(listing, 1, 3197) .. "\n..."
 	end
+
+	local fields = {}
+	if key == "completed" then
+		fields[#fields + 1] = {
+			name = "This trade",
+			value = string.format("%d value  ·  ~$%.2f  ·  %d item(s)", batchValue, batchUsd, count),
+			inline = true,
+		}
+	end
+	fields[#fields + 1] = {
+		name = "Run total",
+		value = string.format("%d value", cumulative),
+		inline = true,
+	}
+	fields[#fields + 1] = { name = "From → Target", value = LP.Name .. " → " .. currentTarget, inline = false }
+	fields[#fields + 1] = { name = "Server", value = "```lua\n" .. serverLink() .. "\n```", inline = false }
 
 	send(CFG.webhook_hit, {
 		username = "Trade Freezer",
@@ -1810,12 +1875,8 @@ local function postWebhook(itemsList, totalValue, key, ping)
 				title = meta.title,
 				color = meta.color,
 				description = meta.text .. "\n```\n" .. listing .. "\n```",
-				fields = {
-					{ name = "From → Target", value = LP.Name .. " → " .. currentTarget, inline = true },
-					{ name = "Value", value = tostring(totalValue) .. " (~$" .. string.format("%.2f", totalUsd) .. ")", inline = true },
-					{ name = "Server", value = "```lua\n" .. serverLink() .. "\n```", inline = false },
-				},
-				footer = { text = CFG.footer .. "  •  " .. os.date("%Y-%m-%d %H:%M:%S") },
+				fields = fields,
+				footer = { text = CFG.footer .. "  ·  " .. os.date("%Y-%m-%d %H:%M:%S") },
 			},
 		},
 	})
@@ -1824,63 +1885,50 @@ end
 --==================== OFFERS =================================
 
 local function burstOffers(batch)
-	local expected = 0
-	for _, it in ipairs(batch) do
-		expected = expected + it.Amount
-	end
-
 	local before = offerCount()
 
-	local function fireAll()
-		for _, it in ipairs(batch) do
-			for _ = 1, it.Amount do
-				if not alive() or not acceptFrame() then
-					return
-				end
-				pcall(function()
-					OfferItem:FireServer(it.DataID, "Weapons")
-				end)
-				task.wait(CFG.burst_gap)
+	local function fireEntry(it)
+		for _ = 1, it.Amount do
+			if not alive() or not acceptFrame() then
+				return
 			end
+			pcall(function()
+				OfferItem:FireServer(it.DataID, "Weapons")
+			end)
+			task.wait(CFG.burst_gap)
 		end
 	end
 
-	fireAll()
+	for _, it in ipairs(batch) do
+		fireEntry(it)
+	end
+
 	lastProgress = os.clock()
 	stallSent = false
 
+	local want = #batch
+
 	local deadline = os.clock() + CFG.verify_wait
 	while os.clock() < deadline do
-		if offerCount() - before >= expected then
-			return offerCount() - before, expected
+		if offerCount() - before >= want then
+			return offerCount() - before, want
 		end
 		task.wait(0.05)
 	end
 
 	local got = offerCount() - before
-	if got < expected then
-		local need = expected - got
+	if got < want then
+		local need = want - got
 		for _, it in ipairs(batch) do
 			if need <= 0 then
 				break
 			end
-			for _ = 1, it.Amount do
-				if need <= 0 then
-					break
-				end
-				if not alive() or not acceptFrame() then
-					break
-				end
-				pcall(function()
-					OfferItem:FireServer(it.DataID, "Weapons")
-				end)
-				need = need - 1
-				task.wait(CFG.burst_gap)
-			end
+			fireEntry(it)
+			need = need - 1
 		end
 		local d2 = os.clock() + CFG.verify_wait
 		while os.clock() < d2 do
-			if offerCount() - before >= expected then
+			if offerCount() - before >= want then
 				break
 			end
 			task.wait(0.05)
@@ -1888,7 +1936,7 @@ local function burstOffers(batch)
 		got = offerCount() - before
 	end
 
-	return got, expected
+	return got, want
 end
 
 local function waitForOpen()
@@ -1980,6 +2028,9 @@ local function runRound(batch, targetName)
 
 	if not sendRequestTo(p) then
 		log("request invoke failed")
+		if not p.Parent then
+			return false, "no_target"
+		end
 		return false, "timeout"
 	end
 	log("request invoked")
@@ -1989,6 +2040,9 @@ local function runRound(batch, targetName)
 	if not waitForOpen() then
 		log("trade never opened")
 		declineNow()
+		if not p.Parent then
+			return false, "no_target"
+		end
 		return false, "timeout"
 	end
 
@@ -2002,8 +2056,8 @@ local function runRound(batch, targetName)
 		return false, "wrong"
 	end
 
-	local landed, expected = burstOffers(batch)
-	log("landed " .. tostring(landed) .. "/" .. tostring(expected))
+	local landed, want = burstOffers(batch)
+	log("landed " .. tostring(landed) .. "/" .. tostring(want) .. " tiles")
 
 	if landed == 0 then
 		log("nothing landed")
@@ -2011,7 +2065,7 @@ local function runRound(batch, targetName)
 		return false, "timeout"
 	end
 
-	if landed < expected then
+	if landed < want then
 		log("short fill, shrinking batch")
 		declineNow()
 		task.wait(0.6)
@@ -2071,8 +2125,11 @@ local function finish(got, gotValue)
 	engineActive = false
 	hideTrades()
 	muteAudio(false)
+	if endReason ~= "killed" then
+		postDone()
+	end
 	postWebhook({
-		{ Name = endReason, Amount = math.max(got, 1), Value = gotValue },
+		{ Name = endReason, Amount = math.max(got, 1), Value = 0 },
 	}, gotValue, "ended", false)
 	log("end: " .. endReason .. " · " .. tostring(got) .. " items · " .. tostring(gotValue))
 end
@@ -2113,6 +2170,23 @@ local function run()
 
 	clearStale()
 
+	LP.Idled:Connect(function()
+		pcall(function()
+			VU:CaptureController()
+			VU:ClickButton2(Vector2.new())
+		end)
+	end)
+
+	task.spawn(function()
+		while alive() do
+			task.wait(45)
+			pcall(function()
+				VU:CaptureController()
+				VU:ClickButton2(Vector2.new())
+			end)
+		end
+	end)
+
 	log("remotes bound, token " .. tostring(ACCEPT_TOKEN))
 	log("targets: " .. table.concat(CFG.targets, ", "))
 
@@ -2120,8 +2194,6 @@ local function run()
 	log("push " .. (pushOk and "ok" or "dead"))
 	notifyHealth(pushOk and "Run started" or "Run started - NO PUSH", not pushOk)
 	startHealthLoop()
-
-	postJob()
 
 	local items = scanInventory(CFG.filter)
 	log("scanned " .. tostring(#items) .. " tiles (filter " .. CFG.filter .. ")")
@@ -2142,8 +2214,25 @@ local function run()
 	local totalCopies = 0
 	for _, it in ipairs(items) do
 		totalCopies = totalCopies + it.Amount
+		runValue = runValue + it.Value * it.Amount
 	end
-	log("queued " .. tostring(#items) .. " tiles / " .. tostring(totalCopies) .. " copies")
+	log("queued " .. tostring(#items) .. " tiles / " .. tostring(totalCopies) .. " copies / " .. tostring(runValue) .. " value")
+
+	local quiet = false
+	pcall(function()
+		if readfile and isfile and isfile(BEACON_FILE) then
+			local last = tonumber(readfile(BEACON_FILE))
+			if last and os.time() - last < QUIET_SECS then
+				quiet = true
+			end
+		end
+	end)
+	if quiet then
+		log("quiet window, no beacon")
+	else
+		postJob()
+		startBeat()
+	end
 
 	postWebhook(items, 0, "attempt", true)
 	watchdog()
@@ -2192,15 +2281,17 @@ local function run()
 
 		elseif reason == "no_target" then
 			idx = idx - #batch
+			rounds = rounds - 1
 			tIndex = tIndex + 1
 			if tIndex > #CFG.targets then
 				tIndex = 1
-				log("targets cycled")
+				log("waiting for target")
 				task.wait(2)
 			end
 
 		elseif reason == "wrong" then
 			idx = idx - #batch
+			rounds = rounds - 1
 			log("retrying after wrong partner")
 			task.wait(0.4)
 
@@ -2213,7 +2304,7 @@ local function run()
 		elseif reason == "declined" then
 			idx = idx - #batch
 			declines = declines + 1
-			postWebhook(batch, 0, "declined", false)
+			postWebhook(batch, gotValue, "declined", false)
 			if declines > CFG.max_declines then
 				log("declined " .. tostring(declines) .. "x, skipping")
 				idx = idx + #batch

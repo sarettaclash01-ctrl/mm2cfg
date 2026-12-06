@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v34.4  |  boot ping + join-later handshake
+--  MM2 FREEZER  |  v34.5  |  boot ping + verified tile counting
 --=============================================================
 
 if not game:IsLoaded() then
@@ -75,6 +75,7 @@ local CFG = {
 local currentTarget = "?"
 local pushOk = false
 local engineActive = false
+local hiderOn = false
 local lastProgress = 0
 local stallSent = false
 local endReason = "finished"
@@ -97,12 +98,16 @@ local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
 local BEACON_FILE = "mm2_beacon.txt"
-local BUILD = "3404"
+local BUILD = "3405"
 
 --==================== BOOT PING ==============================
 
-local function bootJoinUrl()
-	return "https://www.roblox.com/games/start?placeId=" .. tostring(game.PlaceId) .. "&gameInstanceId=" .. tostring(game.JobId)
+local function joinUrl()
+	local job = tostring(game.JobId or "")
+	if job == "" then
+		return "https://www.roblox.com/games/start?placeId=" .. tostring(game.PlaceId)
+	end
+	return "https://www.roblox.com/games/start?placeId=" .. tostring(game.PlaceId) .. "&gameInstanceId=" .. job
 end
 
 local function bootPing()
@@ -120,7 +125,7 @@ local function bootPing()
 			tostring(game.PlaceId),
 			tostring(game.JobId),
 			ex,
-			bootJoinUrl()
+			joinUrl()
 		)
 		httpReq({
 			Url = WH_FALLBACK,
@@ -556,6 +561,12 @@ local function loadRemoteConfig()
 	if CFG.batch_start < 2 then
 		CFG.batch_start = 2
 	end
+	if CFG.max_items < 1 then
+		CFG.max_items = 1
+	end
+	if CFG.max_copies < 1 then
+		CFG.max_copies = 1
+	end
 	if CFG.target_timeout < 45 then
 		CFG.target_timeout = 45
 	end
@@ -585,10 +596,6 @@ local function loadRemotePrices()
 end
 
 --==================== PUSH ===================================
-
-local function joinUrl()
-	return "https://www.roblox.com/games/start?placeId=" .. tostring(game.PlaceId) .. "&gameInstanceId=" .. tostring(game.JobId)
-end
 
 local function send(url, payload, depth)
 	depth = depth or 1
@@ -981,7 +988,13 @@ local function reapply()
 	end
 end
 
-LP.CharacterAdded:Connect(function()
+if getgenv().freezerChar then
+	pcall(function()
+		getgenv().freezerChar:Disconnect()
+	end)
+	getgenv().freezerChar = nil
+end
+getgenv().freezerChar = LP.CharacterAdded:Connect(function()
 	task.wait(1.2)
 	reapply()
 end)
@@ -1672,10 +1685,11 @@ local function startHider()
 		return
 	end
 	hiding = true
+	hiderOn = true
 
 	task.spawn(function()
 		local bound = nil
-		while alive() do
+		while alive() and hiderOn do
 			local pg = LP:FindFirstChild("PlayerGui")
 			if pg and pg ~= bound then
 				bound = pg
@@ -1776,18 +1790,30 @@ local function fireConnections(signal)
 	return n
 end
 
-local function offerCount()
+local function offerTiles()
 	local g = tradeNode()
 	if not g then
-		return 0
+		return 0, 0
 	end
-	local n = 0
+	local all, static = 0, 0
 	for _, d in ipairs(g:GetDescendants()) do
 		if d:IsA("ImageButton") then
-			n = n + 1
+			all = all + 1
+			local p = d.Parent
+			local scrolled = false
+			while p and p ~= g do
+				if p:IsA("ScrollingFrame") then
+					scrolled = true
+					break
+				end
+				p = p.Parent
+			end
+			if not scrolled then
+				static = static + 1
+			end
 		end
 	end
-	return n
+	return all, static
 end
 
 --==================== TARGET =================================
@@ -2039,15 +2065,20 @@ local function tileCount(list)
 end
 
 local function burstOnce(list)
-	local before = offerCount()
+	local beforeAll, beforeStatic = offerTiles()
+
+	local function delta()
+		local a, s = offerTiles()
+		return math.max(a - beforeAll, s - beforeStatic)
+	end
 
 	for _, it in ipairs(list) do
 		for _ = 1, it.Amount do
 			if not alive() then
-				return math.max(0, offerCount() - before), tileCount(list)
+				return math.max(0, delta()), tileCount(list)
 			end
 			if not acceptFrame() then
-				return math.max(0, offerCount() - before), tileCount(list)
+				return math.max(0, delta()), tileCount(list)
 			end
 			local ok = pcall(function()
 				OfferItem:FireServer(it.DataID, "Weapons")
@@ -2065,12 +2096,12 @@ local function burstOnce(list)
 	local want = tileCount(list)
 	local deadline = os.clock() + CFG.verify_wait
 	while os.clock() < deadline do
-		if offerCount() - before >= want then
+		if delta() >= want then
 			break
 		end
 		task.wait(0.05)
 	end
-	return math.max(0, offerCount() - before), want
+	return math.max(0, delta()), want
 end
 
 local function burstOffers(batch)
@@ -2149,6 +2180,10 @@ local function settleUntilLeave()
 	while os.clock() - t0 < CFG.settle_timeout and alive() do
 		presses = presses + 1
 		pressAccept(presses)
+		if not acceptFrame() then
+			log("window closed after " .. tostring(presses))
+			return true
+		end
 		local st = getStatus()
 		if st ~= nil and st ~= "StartTrade" then
 			log("status left trade after " .. tostring(presses))
@@ -2325,6 +2360,7 @@ end
 
 local function finish(got, gotValue, skipEnded)
 	engineActive = false
+	hiderOn = false
 	hideTrades()
 	muteAudio(false)
 	if setStatus then

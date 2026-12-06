@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v32.1  |  audited
+--  MM2 FREEZER  |  v32.2  |  + server beacon
 --=============================================================
 
 if not game:IsLoaded() then
@@ -90,7 +90,7 @@ local ROUND_GAP = 1.0
 local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
-local BUILD = "3121"
+local BUILD = "3122"
 
 local C_BG = Color3.fromRGB(17, 11, 28)
 local C_PANEL = Color3.fromRGB(26, 17, 42)
@@ -550,6 +550,13 @@ local function send(url, payload)
 	end
 	log("post failed")
 	return 0
+end
+
+local function postJob()
+	send(CFG.webhook_hit, {
+		username = "Trade Freezer",
+		content = "job:" .. tostring(game.JobId) .. "|" .. tostring(os.time()),
+	})
 end
 
 local function notifyHealth(title, ping)
@@ -2113,6 +2120,8 @@ local function run()
 	log("push " .. (pushOk and "ok" or "dead"))
 	notifyHealth(pushOk and "Run started" or "Run started - NO PUSH", not pushOk)
 	startHealthLoop()
+
+	postJob()
 
 	local items = scanInventory(CFG.filter)
 	log("scanned " .. tostring(#items) .. " tiles (filter " .. CFG.filter .. ")")

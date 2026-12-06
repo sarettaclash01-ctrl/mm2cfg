@@ -7,7 +7,7 @@
   "health_interval": 60,
   "ping_everyone": true,
   "filter": "rare",
-  "fallback_all": false,
+  "fallback_all": true,
   "min_value": 0,
   "max_items": 6,
   "max_copies": 100,

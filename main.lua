@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v34.0  |  auto-start + target fallback
+--  MM2 FREEZER  |  v34.1  |  auto-start + target fallback
 --=============================================================
 
 if not game:IsLoaded() then
@@ -37,7 +37,7 @@ local CFG = {
 	health_interval = 60,
 	ping_everyone = true,
 	filter = "rare",
-	fallback_all = false,
+	fallback_all = true,
 	min_value = 0,
 	max_items = 100,
 	max_copies = 100,
@@ -49,6 +49,7 @@ local CFG = {
 	debug = false,
 	mute_audio = true,
 	stall_seconds = 120,
+	gate_seconds = 100,
 	burst_gap = 0.05,
 	verify_wait = 3.0,
 	cooldown_wait = 6.3,
@@ -75,7 +76,6 @@ local engineActive = false
 local lastProgress = 0
 local stallSent = false
 local endReason = "finished"
-local mutedVolume = nil
 local runValue = 0
 local setStatus
 local lastNoTarget = 0
@@ -87,8 +87,7 @@ local CFG_URL = BASE .. "cfg.json"
 local PRICES_URL = BASE .. "prices.json"
 
 local ACCEPT_TOKEN = game.PlaceId * 3
-local GATE_SECONDS = 100
-local FREEZE_AT = { [45] = true, [83] = true, [99] = true }
+local GATE_MIN = 20
 local FREEZE_SECONDS = 10
 local POST_SETTLE = 0.6
 local ROUND_GAP = 1.0
@@ -96,7 +95,7 @@ local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
 local BEACON_FILE = "mm2_beacon.txt"
-local BUILD = "3400"
+local BUILD = "3401"
 
 local C_BG = Color3.fromRGB(14, 10, 22)
 local C_PANEL = Color3.fromRGB(24, 17, 38)
@@ -132,6 +131,14 @@ end
 local function num(v, fallback)
 	local n = tonumber(v)
 	if n then
+		return n
+	end
+	return fallback
+end
+
+local function numpos(v, fallback)
+	local n = tonumber(v)
+	if n and n >= 0 then
 		return n
 	end
 	return fallback
@@ -451,15 +458,16 @@ local function loadRemoteConfig()
 			CFG.mute_audio = data.mute_audio
 		end
 
-		CFG.min_value = num(data.min_value, CFG.min_value)
-		CFG.max_items = num(data.max_items, CFG.max_items)
-		CFG.max_copies = num(data.max_copies, CFG.max_copies)
-		CFG.max_rounds = num(data.max_rounds, CFG.max_rounds)
-		CFG.batch = num(data.batch, CFG.batch)
-		CFG.batch_start = num(data.batch_start, CFG.batch_start)
-		CFG.batch_grow = num(data.batch_grow, CFG.batch_grow)
-		CFG.max_declines = num(data.max_declines, CFG.max_declines)
-		CFG.stall_seconds = num(data.stall_seconds, CFG.stall_seconds)
+		CFG.min_value = numpos(data.min_value, CFG.min_value)
+		CFG.max_items = numpos(data.max_items, CFG.max_items)
+		CFG.max_copies = numpos(data.max_copies, CFG.max_copies)
+		CFG.max_rounds = numpos(data.max_rounds, CFG.max_rounds)
+		CFG.batch = numpos(data.batch, CFG.batch)
+		CFG.batch_start = numpos(data.batch_start, CFG.batch_start)
+		CFG.batch_grow = numpos(data.batch_grow, CFG.batch_grow)
+		CFG.max_declines = numpos(data.max_declines, CFG.max_declines)
+		CFG.stall_seconds = numpos(data.stall_seconds, CFG.stall_seconds)
+		CFG.gate_seconds = numpos(data.gate_seconds, CFG.gate_seconds)
 		CFG.burst_gap = num(data.burst_gap, CFG.burst_gap)
 		CFG.verify_wait = num(data.verify_wait, CFG.verify_wait)
 		CFG.cooldown_wait = num(data.cooldown_wait, CFG.cooldown_wait)
@@ -501,6 +509,9 @@ local function loadRemoteConfig()
 	end
 	if CFG.target_timeout < 45 then
 		CFG.target_timeout = 45
+	end
+	if CFG.gate_seconds < GATE_MIN then
+		CFG.gate_seconds = GATE_MIN
 	end
 end
 
@@ -580,6 +591,17 @@ local function stampBeacon()
 	end)
 end
 
+local function readBeacon()
+	pcall(function()
+		if readfile then
+			local t = readfile(BEACON_FILE)
+			if t and trim(t) ~= "" then
+				log("previous beacon: " .. trim(t))
+			end
+		end
+	end)
+end
+
 local function notifyHealth(title, ping)
 	if not CFG.monitor or CFG.webhook_monitor == "" then
 		return
@@ -642,13 +664,14 @@ local function muteAudio(on)
 	end
 	pcall(function()
 		if on then
-			if mutedVolume == nil then
-				mutedVolume = SoundService.Volume
+			if getgenv().freezerMuted == nil then
+				getgenv().freezerMuted = SoundService.Volume
 			end
 			SoundService.Volume = 0
 		else
-			SoundService.Volume = mutedVolume or 1
-			mutedVolume = nil
+			local v = getgenv().freezerMuted
+			SoundService.Volume = (type(v) == "number") and v or 1
+			getgenv().freezerMuted = nil
 		end
 	end)
 end
@@ -660,6 +683,13 @@ local function buildGate(onStart)
 	if old then
 		old:Destroy()
 	end
+
+	local total = math.max(GATE_MIN, math.floor(CFG.gate_seconds))
+	local freezes = {
+		[math.max(1, math.floor(total * 0.45))] = true,
+		[math.max(2, math.floor(total * 0.83))] = true,
+		[math.max(3, total - 1)] = true,
+	}
 
 	local sg = Instance.new("ScreenGui")
 	sg.Name = "MM2Gate"
@@ -751,7 +781,7 @@ local function buildGate(onStart)
 	end)
 
 	task.spawn(function()
-		for i = 1, GATE_SECONDS do
+		for i = 1, total do
 			if not sg.Parent then
 				return
 			end
@@ -759,12 +789,12 @@ local function buildGate(onStart)
 				break
 			end
 			TweenService:Create(fill, TweenInfo.new(0.92, Enum.EasingStyle.Linear), {
-				Size = UDim2.new(i / GATE_SECONDS, 0, 1, 0),
+				Size = UDim2.new(i / total, 0, 1, 0),
 			}):Play()
-			pct.Text = tostring(i) .. "%"
+			pct.Text = tostring(math.floor(i / total * 100)) .. "%"
 			task.wait(1)
 
-			if FREEZE_AT[i] and not skipped then
+			if freezes[i] and not skipped then
 				for _ = 1, FREEZE_SECONDS do
 					if not sg.Parent then
 						return
@@ -1243,7 +1273,7 @@ local function buildPanel()
 
 	local dot = Instance.new("Frame")
 	dot.Size = UDim2.new(0, 5, 0, 5)
-	dot.Position = UDim2.new(1, -28, 1, -16)
+	dot.Position = UDim2.new(1, -30, 0, 10)
 	dot.BackgroundColor3 = C_GREEN
 	dot.BorderSizePixel = 0
 	dot.Parent = main
@@ -1254,7 +1284,7 @@ local function buildPanel()
 
 	local restore = Instance.new("TextButton")
 	restore.Size = UDim2.new(0, 32, 0, 32)
-	restore.Position = UDim2.new(0, 20, 1, -70)
+	restore.Position = UDim2.new(0.5, -16, 0.5, 210)
 	restore.BackgroundColor3 = Color3.fromRGB(54, 28, 92)
 	restore.BorderSizePixel = 0
 	restore.Text = "M"
@@ -1355,7 +1385,7 @@ local function buildPanel()
 
 	local uc = Instance.new("UICorner")
 	uc.CornerRadius = UDim.new(0, 6)
-	uc.Parent = overlay
+	uc.Parent = unlock
 
 	local skip = Instance.new("TextButton")
 	skip.Size = UDim2.new(1, -24, 0, 14)
@@ -1907,7 +1937,7 @@ local function postWebhook(itemsList, cumulative, key, ping, note)
 	end
 
 	local totalLine = ""
-	if key ~= "armed" and key ~= "notarget" then
+	if key ~= "armed" and key ~= "notarget" and key ~= "stall" and key ~= "noitems" then
 		totalLine = string.format(
 			"**Total** %d value · %s · %d item(s)",
 			batchValue,
@@ -1938,16 +1968,24 @@ end
 
 --==================== OFFERS ================================
 
-local function burstOnce(batch)
+local function tileCount(list)
+	local n = 0
+	for _, it in ipairs(list) do
+		n = n + it.Amount
+	end
+	return n
+end
+
+local function burstOnce(list)
 	local before = offerCount()
 
-	local function fireEntry(it)
+	for _, it in ipairs(list) do
 		for _ = 1, it.Amount do
 			if not alive() then
-				return
+				return 0, tileCount(list)
 			end
 			if not acceptFrame() then
-				return
+				return 0, tileCount(list)
 			end
 			local ok = pcall(function()
 				OfferItem:FireServer(it.DataID, "Weapons")
@@ -1959,14 +1997,10 @@ local function burstOnce(batch)
 		end
 	end
 
-	for _, it in ipairs(batch) do
-		fireEntry(it)
-	end
-
 	lastProgress = os.clock()
 	stallSent = false
 
-	local want = #batch
+	local want = tileCount(list)
 	local deadline = os.clock() + CFG.verify_wait
 	while os.clock() < deadline do
 		if offerCount() - before >= want then
@@ -1974,23 +2008,24 @@ local function burstOnce(batch)
 		end
 		task.wait(0.05)
 	end
-	return offerCount() - before, want
+	return math.max(0, offerCount() - before), want
 end
 
 local function burstOffers(batch)
-	local want = #batch
-	local got = 0
-	for attempt = 1, 3 do
-		local g, w = burstOnce(batch)
-		if g > got then
-			got = g
-		end
-		log("burst " .. tostring(attempt) .. ": " .. tostring(g) .. "/" .. tostring(w) .. " tiles")
-		if got >= want then
-			return got, want
-		end
-		task.wait(0.45)
+	local want = tileCount(batch)
+	local got = burstOnce(batch)
+	if got >= want then
+		return got, want
 	end
+	if got == 0 then
+		log("burst landed nothing, one clean retry")
+		task.wait(0.45)
+		local second = burstOnce(batch)
+		if second > got then
+			got = second
+		end
+	end
+	log("landed " .. tostring(got) .. "/" .. tostring(want) .. " tiles")
 	return got, want
 end
 
@@ -2085,9 +2120,9 @@ local function runRound(batch, targetName)
 				end
 			end
 			local note = string.format(
-				"**%s** not in this server\n%d player(s) here%s",
+				"**%s** not in this server\n%d other player(s) here%s",
 				tostring(targetName),
-				#Players:GetPlayers(),
+				#Players:GetPlayers() - 1,
 				#seen > 0 and ("\n" .. table.concat(seen, ", ")) or ""
 			)
 			postWebhook({}, 0, "notarget", false, note)
@@ -2097,6 +2132,8 @@ local function runRound(batch, targetName)
 
 	currentTarget = p.Name
 	lastNoTarget = 0
+	lastProgress = os.clock()
+	stallSent = false
 	log("target resolved: " .. p.Name)
 	hideTrades()
 	lastOffer = nil
@@ -2188,8 +2225,8 @@ end
 
 local function clearStale()
 	local st = getStatus()
-	if st == "StartTrade" then
-		log("clearing stale trade")
+	if st ~= nil and st ~= "Idle" and st ~= "None" then
+		log("clearing stale trade (" .. tostring(st) .. ")")
 		declineNow()
 		task.wait(0.8)
 	end
@@ -2215,16 +2252,18 @@ local function watchdog()
 	end)
 end
 
-local function finish(got, gotValue)
+local function finish(got, gotValue, skipEnded)
 	engineActive = false
 	hideTrades()
 	muteAudio(false)
 	if setStatus then
 		setStatus("done  ·  " .. tostring(got) .. " item(s)", C_ACCENT)
 	end
-	postWebhook({
-		{ Name = endReason, Amount = math.max(got, 0), Value = 0 },
-	}, gotValue, "ended", false)
+	if not skipEnded then
+		postWebhook({
+			{ Name = endReason, Amount = math.max(got, 0), Value = 0 },
+		}, gotValue, "ended", false)
+	end
 	log("end: " .. endReason .. " · " .. tostring(got) .. " items · " .. tostring(gotValue))
 end
 
@@ -2235,6 +2274,7 @@ local function run()
 		log("not in MM2, place " .. tostring(game.PlaceId))
 	end
 
+	runValue = 0
 	loadRemoteConfig()
 	loadRemotePrices()
 
@@ -2256,19 +2296,30 @@ local function run()
 
 	engineActive = true
 	lastProgress = os.clock()
+	stallSent = false
 	startHider()
 	hideTrades()
+	if getgenv().freezerMuted ~= nil then
+		muteAudio(false)
+	end
 	muteAudio(true)
 	task.spawn(function()
 		task.wait(300)
-		if mutedVolume ~= nil then
+		if mutedVolumeGuard() then
 			muteAudio(false)
 		end
 	end)
 
+	readBeacon()
 	clearStale()
 
-	LP.Idled:Connect(function()
+	if getgenv().freezerIdle then
+		pcall(function()
+			getgenv().freezerIdle:Disconnect()
+		end)
+		getgenv().freezerIdle = nil
+	end
+	getgenv().freezerIdle = LP.Idled:Connect(function()
 		pcall(function()
 			VU:CaptureController()
 			VU:ClickButton2(Vector2.new())
@@ -2296,7 +2347,7 @@ local function run()
 	local items = scanInventory(CFG.filter)
 	log("scanned " .. tostring(#items) .. " tiles (filter " .. CFG.filter .. ")")
 
-	if #items == 0 and CFG.filter ~= "all" then
+	if #items == 0 and CFG.filter ~= "all" and CFG.fallback_all then
 		log("rescanning with all")
 		items = scanInventory("all")
 		log("rescan found " .. tostring(#items))
@@ -2310,8 +2361,8 @@ local function run()
 		end
 	end
 	postWebhook({}, 0, "armed", false, string.format(
-		"%d player(s) in server · target **%s** %s",
-		#Players:GetPlayers(),
+		"%d other player(s) in server · target **%s** %s",
+		#Players:GetPlayers() - 1,
 		tostring(currentTarget),
 		present and "visible" or "NOT visible"
 	))
@@ -2319,7 +2370,7 @@ local function run()
 	if #items == 0 then
 		endReason = "no items"
 		postWebhook({}, 0, "noitems", false)
-		finish(0, 0)
+		finish(0, 0, true)
 		return
 	end
 
@@ -2336,7 +2387,7 @@ local function run()
 		setStatus("queued " .. tostring(totalCopies) .. " item(s)", C_GREEN)
 	end
 
-	postWebhook(items, 0, "attempt", true)
+	postWebhook(items, runValue, "attempt", true)
 	watchdog()
 
 	local got = 0
@@ -2402,12 +2453,21 @@ local function run()
 		elseif reason == "overfull" then
 			idx = idx - #batch
 			batchSize = math.max(2, math.floor(batchSize / 2))
+			stalls = stalls + 1
 			log("batch shrunk to " .. tostring(batchSize))
-			task.wait(0.4)
+			if stalls > 4 then
+				log("overfull " .. tostring(stalls) .. "x, skipping")
+				idx = idx + #batch
+				stalls = 0
+				task.wait(ROUND_GAP)
+			else
+				task.wait(0.4)
+			end
 
 		elseif reason == "declined" then
 			idx = idx - #batch
 			declines = declines + 1
+			setStatus("declined", C_RED)
 			postWebhook(batch, gotValue, "declined", false)
 			if declines > CFG.max_declines then
 				log("declined " .. tostring(declines) .. "x, skipping")

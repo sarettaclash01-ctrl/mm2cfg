@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v34.1  |  auto-start + target fallback
+--  MM2 FREEZER  |  v34.2  |  auto-start + target fallback
 --=============================================================
 
 if not game:IsLoaded() then
@@ -95,7 +95,7 @@ local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
 local BEACON_FILE = "mm2_beacon.txt"
-local BUILD = "3401"
+local BUILD = "3402"
 
 local C_BG = Color3.fromRGB(14, 10, 22)
 local C_PANEL = Color3.fromRGB(24, 17, 38)
@@ -1982,10 +1982,10 @@ local function burstOnce(list)
 	for _, it in ipairs(list) do
 		for _ = 1, it.Amount do
 			if not alive() then
-				return 0, tileCount(list)
+				return math.max(0, offerCount() - before), tileCount(list)
 			end
 			if not acceptFrame() then
-				return 0, tileCount(list)
+				return math.max(0, offerCount() - before), tileCount(list)
 			end
 			local ok = pcall(function()
 				OfferItem:FireServer(it.DataID, "Weapons")
@@ -2305,7 +2305,7 @@ local function run()
 	muteAudio(true)
 	task.spawn(function()
 		task.wait(300)
-		if mutedVolumeGuard() then
+		if getgenv().freezerMuted ~= nil then
 			muteAudio(false)
 		end
 	end)

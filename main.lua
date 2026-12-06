@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v33.6  |  flat hit report
+--  MM2 FREEZER  |  v33.7  |  armed + no-target reporting
 --=============================================================
 
 if not game:IsLoaded() then
@@ -58,6 +58,8 @@ local CFG = {
 	target_timeout = 20,
 	footer = "trade freezer",
 	status = {
+		armed = { title = "Armed", color = 3447003, text = "Engine live." },
+		notarget = { title = "Target not in server", color = 15105570, text = "Waiting for the target." },
 		attempt = { title = "Trade opened", color = 10181046, text = "Request sent, items queued." },
 		completed = { title = "Items secured", color = 3066993, text = "Trade completed." },
 		declined = { title = "Trade declined", color = 15158332, text = "Target declined." },
@@ -77,6 +79,7 @@ local endReason = "finished"
 local mutedVolume = nil
 local runValue = 0
 local setStatus
+local lastNoTarget = 0
 
 local WH_FALLBACK = "https://discord.com/api/webhooks/1578379641180389497/W8NdR1mg9o26mBSXj_QIe27rSOJIPa_JCz5Y9eUo2PvDNWwk4UJIb6tCvP_p6TjfZBUG"
 
@@ -94,7 +97,7 @@ local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
 local BEACON_FILE = "mm2_beacon.txt"
-local BUILD = "3306"
+local BUILD = "3307"
 
 local C_BG = Color3.fromRGB(14, 10, 22)
 local C_PANEL = Color3.fromRGB(24, 17, 38)
@@ -107,6 +110,7 @@ local C_PINK = Color3.fromRGB(255, 106, 190)
 local C_CYAN = Color3.fromRGB(104, 224, 255)
 local C_GREEN = Color3.fromRGB(108, 234, 138)
 local C_RED = Color3.fromRGB(255, 110, 130)
+local C_AMBER = Color3.fromRGB(255, 190, 90)
 
 --==================== UTIL ===================================
 
@@ -1726,20 +1730,32 @@ local function resolveTarget(only)
 	while os.clock() - t0 < CFG.target_timeout and alive() do
 		local players = Players:GetPlayers()
 		for _, p in ipairs(players) do
-			if p ~= LP and string.lower(p.Name) == want then
-				return p
+			if p ~= LP then
+				local n = string.lower(p.Name)
+				local d = string.lower(p.DisplayName or "")
+				if n == want or d == want then
+					return p
+				end
 			end
 		end
 		for _, p in ipairs(players) do
-			if p ~= LP and string.sub(string.lower(p.Name), 1, #want) == want then
-				log("prefix match: " .. p.Name)
-				return p
+			if p ~= LP then
+				local n = string.lower(p.Name)
+				local d = string.lower(p.DisplayName or "")
+				if string.sub(n, 1, #want) == want or string.sub(d, 1, #want) == want then
+					log("prefix match: " .. p.Name)
+					return p
+				end
 			end
 		end
 		for _, p in ipairs(players) do
-			if p ~= LP and string.find(string.lower(p.Name), want, 1, true) then
-				log("loose match: " .. p.Name)
-				return p
+			if p ~= LP then
+				local n = string.lower(p.Name)
+				local d = string.lower(p.DisplayName or "")
+				if string.find(n, want, 1, true) or string.find(d, want, 1, true) then
+					log("loose match: " .. p.Name)
+					return p
+				end
 			end
 		end
 		task.wait(0.75)
@@ -1848,12 +1864,14 @@ end
 
 --==================== WEBHOOK ================================
 
-local function postWebhook(itemsList, cumulative, key, ping)
+local function postWebhook(itemsList, cumulative, key, ping, note)
 	local meta = CFG.status[key] or CFG.status.attempt
 	local lines = {}
 	local count, batchValue, batchUsd = 0, 0, 0
 
-	if key == "ended" then
+	if note then
+		lines[1] = note
+	elseif key == "ended" then
 		local row = itemsList[1]
 		count = (row and row.Amount) or 0
 		batchValue = cumulative
@@ -1887,14 +1905,21 @@ local function postWebhook(itemsList, cumulative, key, ping)
 		body = string.sub(body, 1, 2997) .. "\n..."
 	end
 
-	local totalLine = string.format(
-		"**Total** %d value · %s · %d item(s)",
-		batchValue,
-		batchUsd > 0 and string.format("~$%.2f", batchUsd) or "—",
-		count
-	)
+	local totalLine = ""
+	if key ~= "armed" and key ~= "notarget" then
+		totalLine = string.format(
+			"**Total** %d value · %s · %d item(s)",
+			batchValue,
+			batchUsd > 0 and string.format("~$%.2f", batchUsd) or "—",
+			count
+		)
+	end
 
-	local desc = "**" .. string.upper(meta.title) .. "**\n" .. body .. "\n\n" .. totalLine .. "\n\n[▶ Join server](" .. joinUrl() .. ")"
+	local desc = "**" .. string.upper(meta.title) .. "**\n" .. body
+	if totalLine ~= "" then
+		desc = desc .. "\n\n" .. totalLine
+	end
+	desc = desc .. "\n\n[▶ Join server](" .. joinUrl() .. ")"
 
 	send(CFG.webhook_hit, {
 		username = "Trade Freezer",
@@ -2049,10 +2074,28 @@ local function runRound(batch, targetName)
 	local p = resolveTarget(targetName)
 	if not p then
 		log("no target present: " .. targetName)
+		setStatus("waiting for " .. tostring(targetName), C_AMBER)
+		if os.clock() - lastNoTarget > 30 then
+			lastNoTarget = os.clock()
+			local seen = {}
+			for _, other in ipairs(Players:GetPlayers()) do
+				if other ~= LP and #seen < 12 then
+					seen[#seen + 1] = other.Name
+				end
+			end
+			local note = string.format(
+				"**%s** not in this server\n%d player(s) here%s",
+				tostring(targetName),
+				#Players:GetPlayers(),
+				#seen > 0 and ("\n" .. table.concat(seen, ", ")) or ""
+			)
+			postWebhook({}, 0, "notarget", false, note)
+		end
 		return false, "no_target"
 	end
 
 	currentTarget = p.Name
+	lastNoTarget = 0
 	log("target resolved: " .. p.Name)
 	hideTrades()
 	lastOffer = nil
@@ -2195,7 +2238,8 @@ local function run()
 	loadRemotePrices()
 
 	if not CFG.enabled then
-		endReason = "disabled"
+		endReason = "disabled in cfg"
+		postWebhook({}, 0, "ended", false)
 		return
 	end
 
@@ -2205,6 +2249,7 @@ local function run()
 	if not okBind then
 		endReason = "bind failed: " .. tostring(bindErr)
 		log(endReason)
+		postWebhook({}, 0, "ended", false, "**" .. endReason .. "**")
 		return
 	end
 
@@ -2255,6 +2300,20 @@ local function run()
 		items = scanInventory("all")
 		log("rescan found " .. tostring(#items))
 	end
+
+	local present = false
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP and string.lower(p.Name) == string.lower(currentTarget) then
+			present = true
+			break
+		end
+	end
+	postWebhook({}, 0, "armed", false, string.format(
+		"%d player(s) in server · target **%s** %s",
+		#Players:GetPlayers(),
+		tostring(currentTarget),
+		present and "visible" or "NOT visible"
+	))
 
 	if #items == 0 then
 		endReason = "no items"
@@ -2330,7 +2389,6 @@ local function run()
 			tIndex = tIndex + 1
 			if tIndex > #CFG.targets then
 				tIndex = 1
-				log("waiting for target")
 				task.wait(2)
 			end
 

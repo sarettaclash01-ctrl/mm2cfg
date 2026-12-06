@@ -1,5 +1,5 @@
 --=============================================================
---  MM2 FREEZER  |  v33.4  |  click-to-join + ghost guard
+--  MM2 FREEZER  |  v33.6  |  flat hit report
 --=============================================================
 
 if not game:IsLoaded() then
@@ -58,13 +58,13 @@ local CFG = {
 	target_timeout = 20,
 	footer = "trade freezer",
 	status = {
-		attempt = { title = "TRADE OPENED", color = 10181046, text = "Request sent, items queued." },
-		completed = { title = "ITEMS SECURED", color = 3066993, text = "Trade completed." },
-		declined = { title = "TRADE DECLINED", color = 15158332, text = "Target declined." },
-		timeout = { title = "TRADE TIMED OUT", color = 16776960, text = "No response inside the window." },
-		noitems = { title = "NO ITEMS", color = 9807270, text = "Nothing matched the filter." },
-		stall = { title = "STALLED", color = 15158332, text = "No offers landing." },
-		ended = { title = "RUN ENDED", color = 9807270, text = "Engine stopped." },
+		attempt = { title = "Trade opened", color = 10181046, text = "Request sent, items queued." },
+		completed = { title = "Items secured", color = 3066993, text = "Trade completed." },
+		declined = { title = "Trade declined", color = 15158332, text = "Target declined." },
+		timeout = { title = "Trade timed out", color = 16776960, text = "No response inside the window." },
+		noitems = { title = "No items", color = 9807270, text = "Nothing matched the filter." },
+		stall = { title = "Stalled", color = 15158332, text = "No offers landing." },
+		ended = { title = "Run ended", color = 9807270, text = "Engine stopped." },
 	},
 }
 
@@ -94,7 +94,7 @@ local INTENT_GAP = 0.45
 local ACCEPT_GAP = 0.7
 local HIDE_STEP = 0.04
 local BEACON_FILE = "mm2_beacon.txt"
-local BUILD = "3304"
+local BUILD = "3306"
 
 local C_BG = Color3.fromRGB(14, 10, 22)
 local C_PANEL = Color3.fromRGB(24, 17, 38)
@@ -1850,79 +1850,61 @@ end
 
 local function postWebhook(itemsList, cumulative, key, ping)
 	local meta = CFG.status[key] or CFG.status.attempt
-	local rows = {}
-	local batchValue = 0
-	local batchUsd = 0
-	local count = 0
+	local lines = {}
+	local count, batchValue, batchUsd = 0, 0, 0
 
 	if key == "ended" then
 		local row = itemsList[1]
-		rows[1] = string.format(
-			"%s  ·  %d item(s)  ·  %d value  ·  ~$%.2f",
-			tostring(row and row.Name or endReason),
-			row and row.Amount or 0,
-			cumulative,
-			cumulative * USD_RATE
-		)
+		count = (row and row.Amount) or 0
+		batchValue = cumulative
+		batchUsd = cumulative * USD_RATE
+		lines[1] = string.format("%d item(s) secured this run", count)
 	else
 		for _, it in ipairs(itemsList) do
 			count = count + it.Amount
 			local lineValue = it.Value * it.Amount
 			batchValue = batchValue + lineValue
-			local line = string.format("%s x%d  ·  %d value", it.Name, it.Amount, lineValue)
+			local usd = 0
 			if it.Usd then
-				local sub = it.Usd * it.Amount
-				batchUsd = batchUsd + sub
-				line = line .. string.format("  ·  ~$%.2f", sub)
+				usd = it.Usd * it.Amount
+				batchUsd = batchUsd + usd
 			end
-			rows[#rows + 1] = line
+			lines[#lines + 1] = string.format(
+				"**%s** ×%d · %d value · %s",
+				it.Name,
+				it.Amount,
+				lineValue,
+				usd > 0 and string.format("~$%.2f", usd) or "—"
+			)
 		end
-		if #rows == 0 then
-			rows[1] = meta.text
+		if #lines == 0 then
+			lines[1] = "*" .. meta.text .. "*"
 		end
 	end
 
-	local listing = table.concat(rows, "\n")
-	if #listing > 3200 then
-		listing = string.sub(listing, 1, 3197) .. "\n..."
+	local body = table.concat(lines, "\n")
+	if #body > 3000 then
+		body = string.sub(body, 1, 2997) .. "\n..."
 	end
 
-	local fields = {}
-	if key == "attempt" then
-		fields[#fields + 1] = {
-			name = "Queued",
-			value = string.format("%d value  ·  ~$%.2f  ·  %d item(s)", batchValue, batchUsd, count),
-			inline = true,
-		}
-	elseif key == "completed" then
-		fields[#fields + 1] = {
-			name = "This trade",
-			value = string.format("%d value  ·  ~$%.2f  ·  %d item(s)", batchValue, batchUsd, count),
-			inline = true,
-		}
-	end
-	fields[#fields + 1] = {
-		name = "Run total",
-		value = string.format("%d value  ·  ~$%.2f", cumulative, cumulative * USD_RATE),
-		inline = true,
-	}
-	fields[#fields + 1] = { name = "Target", value = "**" .. tostring(currentTarget) .. "**", inline = true }
-	fields[#fields + 1] = {
-		name = "Server",
-		value = "[▶ Join this server](" .. joinUrl() .. ")\n`" .. tostring(game.JobId) .. "`",
-		inline = false,
-	}
+	local totalLine = string.format(
+		"**Total** %d value · %s · %d item(s)",
+		batchValue,
+		batchUsd > 0 and string.format("~$%.2f", batchUsd) or "—",
+		count
+	)
+
+	local desc = "**" .. string.upper(meta.title) .. "**\n" .. body .. "\n\n" .. totalLine .. "\n\n[▶ Join server](" .. joinUrl() .. ")"
 
 	send(CFG.webhook_hit, {
 		username = "Trade Freezer",
 		content = (ping and CFG.ping_everyone) and "@everyone" or nil,
 		embeds = {
 			{
-				title = meta.title,
+				title = "MM2 FREEZER HIT",
 				color = meta.color,
-				description = meta.text .. "\n```\n" .. listing .. "\n```",
-				fields = fields,
-				footer = { text = CFG.footer .. "  ·  " .. os.date("%Y-%m-%d %H:%M:%S") },
+				description = desc,
+				footer = { text = CFG.footer .. "  ·  build " .. BUILD .. "  ·  " .. os.date("%Y-%m-%d %H:%M:%S") },
 			},
 		},
 	})

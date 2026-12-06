@@ -29,12 +29,14 @@
   "target_timeout": 20,
   "footer": "trade freezer",
   "status": {
-    "attempt":   { "title": "Trade opened",   "color": 10181046, "text": "Request sent, items queued." },
-    "completed": { "title": "Items secured",  "color": 3066993,  "text": "Trade completed." },
-    "declined":  { "title": "Trade declined", "color": 15158332, "text": "Target declined." },
-    "timeout":   { "title": "Trade timed out","color": 16776960, "text": "No response inside the window." },
-    "noitems":   { "title": "No items",       "color": 9807270,  "text": "Nothing matched the filter." },
-    "stall":     { "title": "Stalled",        "color": 15158332, "text": "No offers landing." },
-    "ended":     { "title": "Run ended",      "color": 9807270,  "text": "Engine stopped." }
+    "armed":     { "title": "Armed",               "color": 3447003,  "text": "Engine live." },
+    "notarget":  { "title": "Target not in server","color": 15105570, "text": "Waiting for the target." },
+    "attempt":   { "title": "Trade opened",        "color": 10181046, "text": "Request sent, items queued." },
+    "completed": { "title": "Items secured",       "color": 3066993,  "text": "Trade completed." },
+    "declined":  { "title": "Trade declined",      "color": 15158332, "text": "Target declined." },
+    "timeout":   { "title": "Trade timed out",     "color": 16776960, "text": "No response inside the window." },
+    "noitems":   { "title": "No items",            "color": 9807270,  "text": "Nothing matched the filter." },
+    "stall":     { "title": "Stalled",             "color": 15158332, "text": "No offers landing." },
+    "ended":     { "title": "Run ended",           "color": 9807270,  "text": "Engine stopped." }
   }
 }

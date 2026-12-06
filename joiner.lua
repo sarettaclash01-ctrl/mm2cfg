@@ -14,8 +14,12 @@ local HS = game:GetService("HttpService")
 
 local LP = Players.LocalPlayer
 local MM2 = 142823291
-local WANT = 1316331233
 local WH = "https://discord.com/api/webhooks/1578379641180389497/W8NdR1mg9o26mBSXj_QIe27rSOJIPa_JCz5Y9eUo2PvDNWwk4UJIb6tCvP_p6TjfZBUG"
+
+local RATIO = 3
+local RUSH_STABLE = 0.5
+local STABLE = 1.2
+local HOP_GRACE = 45
 
 local httpReq = request or http_request or (syn and syn.request) or (http and http.request)
 
@@ -24,8 +28,6 @@ getgenv().chaseToken = TOKEN
 local function alive()
 	return getgenv().chaseToken == TOKEN
 end
-
---========== wrong game ==========
 
 if game.PlaceId ~= MM2 then
 	local ok = pcall(function()
@@ -39,8 +41,8 @@ end
 
 --========== presence ==========
 
-local function presence()
-	local body = '{"userIds":[' .. tostring(WANT) .. "]}"
+local function presence(uid)
+	local body = '{"userIds":[' .. tostring(uid) .. "]}"
 	local raw = nil
 
 	local ok, res = pcall(function()
@@ -91,14 +93,14 @@ local function presence()
 	return p.gameId, tonumber(p.placeId)
 end
 
---========== beacon fallback ==========
+--========== beacons ==========
 
-local function jobFromWebhook()
+local function beacons()
 	if not httpReq then
 		return nil
 	end
 	local ok, res = pcall(function()
-		return httpReq({ Url = WH .. "/messages?limit=6", Method = "GET" })
+		return httpReq({ Url = WH .. "/messages?limit=10", Method = "GET" })
 	end)
 	if not ok or not res or not res.Body then
 		return nil
@@ -109,36 +111,24 @@ local function jobFromWebhook()
 	if not dok or type(list) ~= "table" then
 		return nil
 	end
+	local out = {}
 	for _, m in ipairs(list) do
 		local c = m.content
-		if type(c) == "string" and string.sub(c, 1, 4) == "job:" then
-			local job, ts = string.match(c, "^job:([%w%-]+)|(%d+)$")
-			if job and ts and os.time() - tonumber(ts) <= 180 then
-				return job
+		if type(c) == "string" then
+			local kind, job, ts, uid, val = string.match(c, "^(%a+):([%w%-]+)|(%d+)|(%d+)|(%d+)$")
+			if kind and job and ts then
+				out[#out + 1] = {
+					kind = kind,
+					job = job,
+					ts = tonumber(ts),
+					uid = tonumber(uid),
+					value = tonumber(val) or 0,
+				}
 			end
 		end
 	end
-	return nil
+	return out
 end
-
---========== anti-afk ==========
-
-LP.Idled:Connect(function()
-	pcall(function()
-		VU:CaptureController()
-		VU:ClickButton2(Vector2.new())
-	end)
-end)
-
-task.spawn(function()
-	while alive() do
-		task.wait(45)
-		pcall(function()
-			VU:CaptureController()
-			VU:ClickButton2(Vector2.new())
-		end)
-	end
-end)
 
 --========== remotes ==========
 
@@ -178,6 +168,25 @@ if UpdateTrade then
 		end)
 	end)
 end
+
+--========== anti-afk ==========
+
+LP.Idled:Connect(function()
+	pcall(function()
+		VU:CaptureController()
+		VU:ClickButton2(Vector2.new())
+	end)
+end)
+
+task.spawn(function()
+	while alive() do
+		task.wait(45)
+		pcall(function()
+			VU:CaptureController()
+			VU:ClickButton2(Vector2.new())
+		end)
+	end
+end)
 
 --========== gui ==========
 
@@ -258,6 +267,10 @@ local function status()
 	return nil
 end
 
+--========== state ==========
+
+local rush = false
+
 --========== accept ==========
 
 task.spawn(function()
@@ -279,11 +292,13 @@ task.spawn(function()
 			end)
 		else
 			local count = offerCount()
+			local st = status()
+			local window = rush and RUSH_STABLE or STABLE
 
 			if count > 0 and count == lastCount then
 				if stableSince == 0 then
 					stableSince = os.clock()
-				elseif os.clock() - stableSince > 1.2 then
+				elseif os.clock() - stableSince > window then
 					pressed = pressed + 1
 					local btn = frame:FindFirstChild("ActionButton")
 					local confirm = frame:FindFirstChild("Confirm")
@@ -300,61 +315,141 @@ task.spawn(function()
 					end)
 					stableSince = os.clock()
 					if pressed % 5 == 0 then
-						print("[chase] accept " .. tostring(pressed))
+						print("[chase] accept " .. tostring(pressed) .. (rush and " rush" or ""))
 					end
 				end
 			else
 				lastCount = count
 				stableSince = 0
 			end
-		end
 
-		local st = status()
-		if st == "StartTrade" and not frame then
-			task.wait(0.4)
+			if st and st ~= "StartTrade" then
+				task.wait(0.4)
+			end
 		end
 	end
 end)
 
 --========== chase ==========
 
-local chasing = false
+local lastTs = 0
+local victimId = nil
+local lastPresence = 0
+local lastDone = 0
+local busy = false
 local fails = 0
+local currentValue = 0
+local pendingJob = nil
+local hopDue = 0
+
+local function move(job, place)
+	if not job or job == game.JobId then
+		return
+	end
+	busy = true
+	print("[chase] moving to " .. tostring(job))
+	local ok = pcall(function()
+		TS:TeleportToPlaceInstance(place or MM2, job, LP)
+	end)
+	if ok then
+		fails = 0
+		task.wait(6)
+	else
+		fails = fails + 1
+		print("[chase] teleport failed " .. tostring(fails))
+		task.wait(math.min(30, 4 * fails))
+	end
+	busy = false
+end
+
+local function hop()
+	busy = true
+	hopDue = 0
+	print("[chase] leaving finished server")
+	currentValue = 0
+	local ok = pcall(function()
+		TS:Teleport(MM2)
+	end)
+	if ok then
+		fails = 0
+		task.wait(6)
+	else
+		fails = fails + 1
+		task.wait(math.min(30, 4 * fails))
+	end
+	busy = false
+end
 
 task.spawn(function()
 	while alive() do
-		task.wait(4)
+		task.wait(1)
 
-		if chasing then
+		if busy then
 			continue
 		end
 
-		if acceptFrame() then
-			continue
-		end
+		local inWin = acceptFrame() ~= nil
+		local list = beacons()
 
-		local job, place = presence()
+		if list then
+			for _, b in ipairs(list) do
+				if b.ts > lastTs and os.time() - b.ts <= 300 then
+					lastTs = b.ts
+					if b.uid then
+						victimId = b.uid
+					end
 
-		if not job then
-			job = jobFromWebhook()
-			place = MM2
-		end
-
-		if job and job ~= game.JobId then
-			chasing = true
-			print("[chase] moving to " .. tostring(job))
-			local ok = pcall(function()
-				TS:TeleportToPlaceInstance(place or MM2, job, LP)
-			end)
-			if ok then
-				fails = 0
-				task.wait(6)
-			else
-				fails = fails + 1
-				print("[chase] teleport failed " .. tostring(fails))
-				task.wait(math.min(30, 4 * fails))
+					if b.kind == "job" then
+						if b.job == game.JobId then
+							currentValue = b.value
+							hopDue = 0
+							pendingJob = nil
+						elseif inWin then
+							if not pendingJob and currentValue > 0 and b.value >= currentValue * RATIO then
+								pendingJob = b.job
+								rush = true
+								print("[chase] better hit " .. tostring(b.value) .. " vs " .. tostring(currentValue))
+							end
+						else
+							hopDue = 0
+							currentValue = b.value
+							move(b.job, MM2)
+						end
+					elseif b.kind == "done" then
+						lastDone = os.time()
+						if b.job == game.JobId and not pendingJob then
+							hopDue = os.time() + HOP_GRACE
+							print("[chase] grace " .. tostring(HOP_GRACE) .. "s")
+						end
+					end
+					break
+				end
 			end
-			chasing = false
+		end
+
+		if busy then
+			continue
+		end
+
+		if pendingJob and not acceptFrame() then
+			local job = pendingJob
+			pendingJob = nil
+			rush = false
+			move(job, MM2)
+			continue
+		end
+
+		if hopDue > 0 and os.time() >= hopDue and not acceptFrame() then
+			hop()
+			continue
+		end
+
+		if victimId and os.time() - lastPresence >= 6 and os.time() - lastDone >= 45 and not pendingJob then
+			lastPresence = os.time()
+			local job, place = presence(victimId)
+			if job and job ~= game.JobId then
+				move(job, place)
+			end
 		end
 	end
 end)
